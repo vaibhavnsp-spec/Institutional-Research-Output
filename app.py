@@ -85,57 +85,90 @@ def oa_get(endpoint: str, params: dict) -> dict:
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def fetch_all_active_indian_institutions() -> pd.DataFrame:
+def fetch_all_active_indian_institutions(api_key_present: bool = False) -> pd.DataFrame:
     """
-    Fetch EVERY Indian institution in OpenAlex with >= 1 research work
-    (filter=country_code:IN,works_count:>0) via cursor pagination, sorted A -> Z.
-    Refreshes automatically every 6 hours (or manually via Refresh button) so
-    any newly publishing institute appears as soon as its 1st paper is indexed.
+    Fetch ALL Indian institutions in OpenAlex with >= 1 research work
+    (filter=country_code:IN,works_count:>0), sorted A -> Z.
+    Uses standard page-based pagination (per_page=100, up to 10,000 results)
+    so it works completely without an API key, and uses cursor paging if a key is set.
     """
     records = []
     seen_ids = set()
-    cursor = "*"
 
-    while cursor:
-        data = oa_get(
-            "/institutions",
-            {
-                "filter": "country_code:IN,works_count:>0",
-                "per_page": 200,
-                "cursor": cursor,
-                "select": "id,display_name,geo,works_count",
-            },
-        )
-        results = data.get("results", [])
-        if not results:
-            break
-
-        for item in results:
-            raw_id = item.get("id", "")
-            short_id = raw_id.replace("https://openalex.org/", "")
-            if not short_id or short_id in seen_ids:
-                continue
-            seen_ids.add(short_id)
-
-            name = (item.get("display_name") or "").strip()
-            if not name:
-                continue
-            city = ((item.get("geo") or {}).get("city") or "").strip()
-            works_cnt = int(item.get("works_count") or 0)
-
-            display_label = f"{name} — {city}" if city else name
-            records.append(
+    if api_key_present:
+        cursor = "*"
+        while cursor:
+            data = oa_get(
+                "/institutions",
                 {
-                    "id": short_id,
-                    "name": name,
-                    "city": city,
-                    "label": display_label,
-                    "works_count": works_cnt,
-                }
+                    "filter": "country_code:IN,works_count:>0",
+                    "per_page": 100,
+                    "cursor": cursor,
+                    "select": "id,display_name,geo,works_count",
+                },
             )
-
-        meta = data.get("meta") or {}
-        cursor = meta.get("next_cursor")
+            results = data.get("results", [])
+            if not results:
+                break
+            for item in results:
+                raw_id = item.get("id", "")
+                short_id = raw_id.replace("https://openalex.org/", "")
+                if not short_id or short_id in seen_ids:
+                    continue
+                seen_ids.add(short_id)
+                name = (item.get("display_name") or "").strip()
+                if not name:
+                    continue
+                city = ((item.get("geo") or {}).get("city") or "").strip()
+                works_cnt = int(item.get("works_count") or 0)
+                records.append(
+                    {
+                        "id": short_id,
+                        "name": name,
+                        "city": city,
+                        "label": f"{name} — {city}" if city else name,
+                        "works_count": works_cnt,
+                    }
+                )
+            cursor = (data.get("meta") or {}).get("next_cursor")
+    else:
+        # Basic paging works without an API key up to page 100 x per_page 100 = 10,000 institutes
+        for page_num in range(1, 101):
+            data = oa_get(
+                "/institutions",
+                {
+                    "filter": "country_code:IN,works_count:>0",
+                    "sort": "works_count:desc",
+                    "per_page": 100,
+                    "page": page_num,
+                    "select": "id,display_name,geo,works_count",
+                },
+            )
+            results = data.get("results", [])
+            if not results:
+                break
+            for item in results:
+                raw_id = item.get("id", "")
+                short_id = raw_id.replace("https://openalex.org/", "")
+                if not short_id or short_id in seen_ids:
+                    continue
+                seen_ids.add(short_id)
+                name = (item.get("display_name") or "").strip()
+                if not name:
+                    continue
+                city = ((item.get("geo") or {}).get("city") or "").strip()
+                works_cnt = int(item.get("works_count") or 0)
+                records.append(
+                    {
+                        "id": short_id,
+                        "name": name,
+                        "city": city,
+                        "label": f"{name} — {city}" if city else name,
+                        "works_count": works_cnt,
+                    }
+                )
+            if len(results) < 100:
+                break
 
     df = pd.DataFrame(records)
     if not df.empty:
@@ -323,13 +356,13 @@ if "checked_inst_ids" not in st.session_state:
 with st.sidebar:
     st.header("🏛️ Institute & Filter Setup")
 
+    has_key = bool(get_api_key())
     with st.spinner("Loading all active Indian institutes from OpenAlex (A–Z)..."):
-        df_all_insts = fetch_all_active_indian_institutions()
+        df_all_insts = fetch_all_active_indian_institutions(api_key_present=has_key)
 
     total_available = len(df_all_insts)
     selected_count = len(st.session_state["checked_inst_ids"])
 
-    # Single unified dropdown popover with checkboxes
     popover_title = (
         f"📋 Select Institutes ({selected_count}/{MAX_SELECTED_INSTITUTES} selected)"
         if selected_count > 0
@@ -357,14 +390,12 @@ with st.sidebar:
         if selected_count >= MAX_SELECTED_INSTITUTES:
             st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} institutes selected. Uncheck one to add another.")
 
-        # Filter view while preserving alphabetical order
         if quick_filter.strip():
             mask = df_all_insts["label"].str.contains(quick_filter.strip(), case=False, na=False)
             view_df = df_all_insts[mask].copy()
         else:
             view_df = df_all_insts.copy()
 
-        # Keep already-checked institutes visible at the top so user can easily uncheck them
         checked_set = set(st.session_state["checked_inst_ids"])
         if checked_set:
             checked_rows = df_all_insts[df_all_insts["id"].isin(checked_set)]
@@ -373,7 +404,6 @@ with st.sidebar:
         else:
             display_df = view_df.reset_index(drop=True)
 
-        # Render scrollable checkbox table (st.data_editor with CheckboxColumn)
         editor_df = pd.DataFrame(
             {
                 "Select": display_df["id"].isin(checked_set),
@@ -410,14 +440,11 @@ with st.sidebar:
             key="inst_checkbox_editor",
         )
 
-        # Enforce max 10 cap cleanly
         newly_checked_ids = edited_df.loc[edited_df["Select"], "id"].tolist()
         if len(newly_checked_ids) > MAX_SELECTED_INSTITUTES:
-            # Keep previous selection and reject the 11th tick
             st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} institutes allowed.", icon="⚠️")
             st.rerun()
         elif set(newly_checked_ids) != checked_set:
-            # Preserve selection order: keep existing order, append newly checked
             ordered_updated = [i for i in st.session_state["checked_inst_ids"] if i in newly_checked_ids]
             for i in newly_checked_ids:
                 if i not in ordered_updated:
@@ -485,11 +512,9 @@ if not checked_ids:
     )
     st.stop()
 
-# Map selected IDs to their clean names from the master dataframe
 selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
 id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
 
-# Maintain exact order in which the user checked the institutes
 ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
 selected_names = []
 selected_ids = {}
@@ -504,7 +529,6 @@ for iid in ordered_ids:
     selected_names.append(short_n)
     selected_ids[short_n] = iid
 
-# Allow user to choose which of the checked institutes is highlighted as the "Dean Showcase" focus
 if len(selected_names) > 1:
     target_short = st.selectbox(
         "🎯 Highlighted Focus Institute (for Share % & Peer Comparison KPIs):",
