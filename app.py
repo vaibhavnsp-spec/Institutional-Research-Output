@@ -4,7 +4,6 @@ import time
 import requests
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
 # -----------------------------------------------------------------------------
@@ -44,8 +43,14 @@ st.markdown(
 
 BASE_URL = "https://api.openalex.org"
 
-# Curated quick-start Indian institutions (Verified OpenAlex Institution IDs)
-PRESET_INSTITUTES = {
+# 12-color qualitative palette so up to 10 institutes stay visually distinct
+CHART_COLORS = (
+    px.colors.qualitative.Bold
+    + px.colors.qualitative.Vivid
+)
+
+# Priority pinned Indian institutions (appear at the very top of the master list)
+PINNED_INSTITUTES = {
     "Indian Institute of Science (IISc Bengaluru)": "I59270414",
     "Indian Institute of Technology Delhi (IIT Delhi)": "I68891433",
     "Indian Institute of Technology Bombay (IIT Bombay)": "I162827531",
@@ -99,9 +104,48 @@ def oa_get(endpoint: str, params: dict) -> dict:
     return {}
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_indian_institutions_directory(pages: int = 3) -> dict:
+    """
+    Preload the top 600 Indian institutions (3 pages x 200 per_page) sorted by
+    total research works so users can browse and pick directly from a master dropdown.
+    """
+    directory = dict(PINNED_INSTITUTES)
+    seen_ids = set(directory.values())
+
+    for page_num in range(1, pages + 1):
+        data = oa_get(
+            "/institutions",
+            {
+                "filter": "country_code:IN",
+                "sort": "works_count:desc",
+                "per_page": 200,
+                "page": page_num,
+                "select": "id,display_name,geo,works_count",
+            },
+        )
+        results = data.get("results", [])
+        if not results:
+            break
+        for item in results:
+            short_id = item["id"].replace("https://openalex.org/", "")
+            if short_id in seen_ids:
+                continue
+            seen_ids.add(short_id)
+            city = (item.get("geo") or {}).get("city", "")
+            works_k = item.get("works_count", 0)
+            label = (
+                f"{item['display_name']} — {city} ({works_k:,} works)"
+                if city
+                else f"{item['display_name']} ({works_k:,} works)"
+            )
+            directory[label] = short_id
+    return directory
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def search_indian_institutions(query: str) -> dict:
-    """Search OpenAlex for institutions in India matching query."""
+    """Search OpenAlex for any Indian institution not in the preloaded top 600."""
     if not query or len(query.strip()) < 2:
         return {}
     data = oa_get(
@@ -109,7 +153,7 @@ def search_indian_institutions(query: str) -> dict:
         {
             "search": query.strip(),
             "filter": "country_code:IN",
-            "per_page": 20,
+            "per_page": 25,
             "select": "id,display_name,ror,works_count,cited_by_count,geo",
         },
     )
@@ -117,20 +161,24 @@ def search_indian_institutions(query: str) -> dict:
     for item in data.get("results", []):
         short_id = item["id"].replace("https://openalex.org/", "")
         city = (item.get("geo") or {}).get("city", "")
-        label = f"{item['display_name']} ({city})" if city else item["display_name"]
+        works_k = item.get("works_count", 0)
+        label = (
+            f"{item['display_name']} — {city} ({works_k:,} works)"
+            if city
+            else f"{item['display_name']} ({works_k:,} works)"
+        )
         results[label] = short_id
     return results
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_institution_details(inst_id: str) -> dict:
-    data = oa_get(
+    return oa_get(
         f"/institutions/{inst_id}",
         {
             "select": "id,display_name,ror,homepage_url,works_count,cited_by_count,summary_stats,geo,associated_institutions"
         },
     )
-    return data
 
 
 def build_works_filter(
@@ -290,26 +338,43 @@ def parse_uploaded_issns(uploaded_file) -> str:
     return "|".join(unique_issns)
 
 
+def short_label(name: str) -> str:
+    """Clean long directory labels for compact chart legends and KPI cards."""
+    return name.split("—")[0].split("(")[0].strip()
+
+
 # -----------------------------------------------------------------------------
 # SIDEBAR CONTROLS
 # -----------------------------------------------------------------------------
 with st.sidebar:
     st.header("🏛️ Institute & Filter Setup")
 
-    # Search live Indian institutes
+    with st.spinner("Loading Indian Institutions Directory..."):
+        master_directory = load_indian_institutions_directory(pages=3)
+
+    # Optional search for smaller colleges outside the top 600
     search_term = st.text_input(
-        "🔍 Search Any Indian Institute (OpenAlex)",
-        placeholder="e.g., Amity, VIT, Manipal, CSIR, Anna Univ...",
+        "🔍 Search Additional Indian Colleges",
+        placeholder="Type name if not in dropdown below...",
     )
     dynamic_matches = search_indian_institutions(search_term) if search_term else {}
 
-    all_inst_options = {**PRESET_INSTITUTES, **dynamic_matches}
+    # Merge master directory (600+ institutes) + any live search hits
+    all_inst_options = {**dynamic_matches, **master_directory}
     option_names = list(all_inst_options.keys())
+
+    st.caption(f"📚 **{len(all_inst_options)}** Indian institutions ready to select")
+
+    default_target_idx = (
+        option_names.index("Indian Institute of Technology Delhi (IIT Delhi)")
+        if "Indian Institute of Technology Delhi (IIT Delhi)" in option_names
+        else 0
+    )
 
     target_name = st.selectbox(
         "🎯 Primary Institute (Dean Showcase)",
         options=option_names,
-        index=1 if len(option_names) > 1 else 0,  # Default: IIT Delhi
+        index=default_target_idx,
     )
 
     default_peers = [
@@ -323,10 +388,10 @@ with st.sidebar:
     ][:3]
 
     peer_names = st.multiselect(
-        "⚖️ Peer / Competitor Institutes (Up to 5)",
+        "⚖️ Compare Against Peer Institutes (Up to 9 peers = 10 total)",
         options=[n for n in option_names if n != target_name],
         default=default_peers,
-        max_selections=5,
+        max_selections=9,
     )
 
     st.divider()
@@ -369,20 +434,30 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-header">Executive benchmarking, subject-level competitive share, and Top-50 researcher analytics powered by OpenAlex</div>',
+    '<div class="sub-header">Executive benchmarking across up to 10 Indian institutes, subject-level share, and Top-50 researcher analytics</div>',
     unsafe_allow_html=True,
 )
 
 selected_names = [target_name] + peer_names
 selected_ids = {name: all_inst_options[name] for name in selected_names}
-target_id = selected_ids[target_name]
+display_names_map = {name: short_label(name) for name in selected_names}
 
-with st.spinner("Fetching live bibliometric intelligence from OpenAlex..."):
+# Ensure unique short display labels if two institutions share a prefix
+seen_short = {}
+for full_n, s_n in list(display_names_map.items()):
+    if s_n in seen_short:
+        display_names_map[full_n] = full_n.split("(")[0].strip()
+    seen_short[display_names_map[full_n]] = True
+
+target_short = display_names_map[target_name]
+
+with st.spinner(f"Fetching live bibliometric intelligence for {len(selected_names)} institute(s)..."):
     yearly_frames = []
     oa_rows = []
     summary_rows = []
 
     for name, iid in selected_ids.items():
+        clean_name = display_names_map[name]
         details = fetch_institution_details(iid)
         df_yr = fetch_yearly_output(iid, year_range, include_children, issn_filter_str)
         oa_dict = fetch_oa_breakdown(iid, year_range, include_children, issn_filter_str)
@@ -394,12 +469,12 @@ with st.spinner("Fetching live bibliometric intelligence from OpenAlex..."):
 
         if not df_yr.empty:
             df_yr = df_yr.copy()
-            df_yr["Institute"] = name
+            df_yr["Institute"] = clean_name
             yearly_frames.append(df_yr)
 
         oa_rows.append(
             {
-                "Institute": name,
+                "Institute": clean_name,
                 "Open Access": oa_count,
                 "Closed / Toll Access": oa_dict["Closed / Toll Access"],
             }
@@ -407,7 +482,7 @@ with st.spinner("Fetching live bibliometric intelligence from OpenAlex..."):
 
         summary_rows.append(
             {
-                "Institute": name,
+                "Institute": clean_name,
                 "OpenAlex ID": iid,
                 "Period Works": period_works,
                 "Open Access Works": oa_count,
@@ -424,10 +499,10 @@ df_all_years = pd.concat(yearly_frames, ignore_index=True) if yearly_frames else
 df_oa = pd.DataFrame(oa_rows)
 
 total_group_works = int(df_summary["Period Works"].sum())
-target_row = df_summary[df_summary["Institute"] == target_name].iloc[0]
+target_row = df_summary[df_summary["Institute"] == target_short].iloc[0]
 target_works = int(target_row["Period Works"])
 target_share_pct = round((target_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
-peer_only = df_summary[df_summary["Institute"] != target_name]
+peer_only = df_summary[df_summary["Institute"] != target_short]
 peer_avg_works = int(peer_only["Period Works"].mean()) if not peer_only.empty else target_works
 delta_vs_peer = (
     round(((target_works - peer_avg_works) / peer_avg_works * 100), 1)
@@ -440,14 +515,14 @@ delta_vs_peer = (
 # -----------------------------------------------------------------------------
 k1, k2, k3, k4 = st.columns(4)
 k1.metric(
-    label=f"📄 {target_name.split('(')[0].strip()} Output ({year_range[0]}–{year_range[1]})",
+    label=f"📄 {target_short} Output ({year_range[0]}–{year_range[1]})",
     value=f"{target_works:,}",
     delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else "Baseline",
 )
 k2.metric(
-    label="🥧 Share of Selected Group Output",
+    label=f"🥧 Share Across {len(selected_names)} Institutes",
     value=f"{target_share_pct}%",
-    delta=f"Out of {total_group_works:,} group papers",
+    delta=f"Out of {total_group_works:,} total papers",
     delta_color="off",
 )
 k3.metric(
@@ -485,13 +560,13 @@ with tab1:
     with c_left:
         st.subheader("🥧 Share of Research Output")
         if total_group_works > 0:
-            pull_values = [0.08 if inst == target_name else 0.0 for inst in df_summary["Institute"]]
+            pull_values = [0.08 if inst == target_short else 0.0 for inst in df_summary["Institute"]]
             fig_pie = px.pie(
                 df_summary,
                 names="Institute",
                 values="Period Works",
                 hole=0.42,
-                color_discrete_sequence=px.colors.qualitative.Bold,
+                color_discrete_sequence=CHART_COLORS,
             )
             fig_pie.update_traces(
                 pull=pull_values,
@@ -502,7 +577,7 @@ with tab1:
             fig_pie.update_layout(
                 showlegend=False,
                 margin=dict(t=20, b=20, l=10, r=10),
-                height=400,
+                height=420,
             )
             st.plotly_chart(fig_pie, use_container_width=True)
         else:
@@ -517,15 +592,15 @@ with tab1:
                 y="Works",
                 color="Institute",
                 markers=True,
-                color_discrete_sequence=px.colors.qualitative.Bold,
+                color_discrete_sequence=CHART_COLORS,
             )
-            fig_line.update_traces(line=dict(width=3), marker=dict(size=8))
+            fig_line.update_traces(line=dict(width=3), marker=dict(size=7))
             fig_line.update_layout(
                 xaxis=dict(dtick=1),
                 yaxis_title="Publications Count",
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 margin=dict(t=40, b=20, l=10, r=10),
-                height=400,
+                height=420,
                 hovermode="x unified",
             )
             st.plotly_chart(fig_line, use_container_width=True)
@@ -555,9 +630,10 @@ with tab1:
             )
             fig_oa.update_layout(
                 xaxis_title="",
+                xaxis_tickangle=-25,
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 margin=dict(t=40, b=20, l=10, r=10),
-                height=340,
+                height=360,
             )
             st.plotly_chart(fig_oa, use_container_width=True)
 
@@ -567,7 +643,7 @@ with tab1:
         display_summary["Share of Group (%)"] = display_summary["Period Works"].apply(
             lambda w: round((w / total_group_works * 100), 1) if total_group_works > 0 else 0.0
         )
-        st.dataframe(display_summary, use_container_width=True, hide_index=True, height=280)
+        st.dataframe(display_summary, use_container_width=True, hide_index=True, height=300)
         st.download_button(
             label="⬇️ Download Executive Comparison (CSV)",
             data=display_summary.to_csv(index=False).encode("utf-8"),
@@ -577,12 +653,13 @@ with tab1:
 
 
 # =============================================================================
-# TAB 2: SUBJECT-WISE COMPARATIVE (GROUPED BAR, RADAR/SUBFIELD DRILLDOWN)
+# TAB 2: SUBJECT-WISE COMPARATIVE (GROUPED BAR, SUBFIELD DRILLDOWN)
 # =============================================================================
 with tab2:
     st.subheader("🔬 Broad Academic Field Comparison")
     subject_frames = []
     for name, iid in selected_ids.items():
+        clean_name = display_names_map[name]
         df_sub = fetch_subject_breakdown(
             iid,
             year_range,
@@ -591,13 +668,12 @@ with tab2:
             issn_filter_str=issn_filter_str,
         )
         if not df_sub.empty:
-            df_sub["Institute"] = name
+            df_sub["Institute"] = clean_name
             subject_frames.append(df_sub)
 
     if subject_frames:
         df_fields_all = pd.concat(subject_frames, ignore_index=True)
 
-        # Top 12 fields across the group for clean visual comparison
         top_field_names = (
             df_fields_all.groupby("Subject")["Works"]
             .sum()
@@ -613,34 +689,34 @@ with tab2:
             y="Works",
             color="Institute",
             barmode="group",
-            color_discrete_sequence=px.colors.qualitative.Bold,
+            color_discrete_sequence=CHART_COLORS,
         )
         fig_sub_bar.update_layout(
             xaxis_title="",
             yaxis_title="Publications",
             xaxis_tickangle=-25,
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-            height=450,
+            height=460,
             margin=dict(t=40, b=40),
         )
         st.plotly_chart(fig_sub_bar, use_container_width=True)
 
-        # Pivot table showing Target Institute Share in every field
         pivot_fields = (
             df_fields_all.pivot_table(
                 index="Subject", columns="Institute", values="Works", fill_value=0, aggfunc="sum"
             )
             .reset_index()
         )
-        inst_cols = [c for c in selected_names if c in pivot_fields.columns]
-        pivot_fields["Group Total"] = pivot_fields[inst_cols].sum(axis=1)
-        if target_name in pivot_fields.columns:
-            pivot_fields[f"{target_name.split('(')[0].strip()} Share (%)"] = (
-                pivot_fields[target_name] / pivot_fields["Group Total"] * 100
+        clean_selected_order = [display_names_map[n] for n in selected_names if display_names_map[n] in pivot_fields.columns]
+        pivot_fields = pivot_fields[["Subject"] + clean_selected_order]
+        pivot_fields["Group Total"] = pivot_fields[clean_selected_order].sum(axis=1)
+        if target_short in pivot_fields.columns:
+            pivot_fields[f"{target_short} Share (%)"] = (
+                pivot_fields[target_short] / pivot_fields["Group Total"] * 100
             ).round(1)
         pivot_fields = pivot_fields.sort_values("Group Total", ascending=False)
 
-        col_s1, col_s2 = st.columns([1.35, 1.0])
+        col_s1, col_s2 = st.columns([1.4, 1.0])
         with col_s1:
             st.markdown("#### 📊 Complete Field-by-Field Matrix & Share")
             st.dataframe(pivot_fields, use_container_width=True, hide_index=True, height=380)
@@ -652,8 +728,8 @@ with tab2:
             )
 
         with col_s2:
-            st.markdown("#### 🎯 Target Institute Subject Distribution")
-            df_target_fields = df_fields_all[df_fields_all["Institute"] == target_name].sort_values(
+            st.markdown(f"#### 🎯 {target_short} Subject Distribution")
+            df_target_fields = df_fields_all[df_fields_all["Institute"] == target_short].sort_values(
                 "Works", ascending=False
             )
             if not df_target_fields.empty:
@@ -670,7 +746,6 @@ with tab2:
                 )
                 st.plotly_chart(fig_target_pie, use_container_width=True)
 
-        # Subfield Drill-Down
         st.divider()
         st.subheader("🔎 Drill-Down by Specific Field (Subfield Level)")
         field_map = (
@@ -684,6 +759,7 @@ with tab2:
             chosen_fid = field_map[chosen_field]
             sub_drill_frames = []
             for name, iid in selected_ids.items():
+                clean_name = display_names_map[name]
                 df_sf = fetch_subject_breakdown(
                     iid,
                     year_range,
@@ -693,7 +769,7 @@ with tab2:
                     issn_filter_str=issn_filter_str,
                 )
                 if not df_sf.empty:
-                    df_sf["Institute"] = name
+                    df_sf["Institute"] = clean_name
                     sub_drill_frames.append(df_sf)
 
             if sub_drill_frames:
@@ -712,12 +788,12 @@ with tab2:
                     color="Institute",
                     orientation="h",
                     barmode="group",
-                    color_discrete_sequence=px.colors.qualitative.Bold,
+                    color_discrete_sequence=CHART_COLORS,
                 )
                 fig_sf.update_layout(
                     yaxis=dict(autorange="reversed", title=""),
                     xaxis_title="Publications",
-                    height=420,
+                    height=440,
                     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 )
                 st.plotly_chart(fig_sf, use_container_width=True)
@@ -741,11 +817,11 @@ with tab3:
     with a_col2:
         rank_by = st.selectbox(
             "Rank Researchers By:",
-            options={
-                "h-index (Highest First)": "summary_stats.h_index:desc",
-                "Total Citations (Highest First)": "cited_by_count:desc",
-                "Total Works (Highest First)": "works_count:desc",
-            }.keys(),
+            options=[
+                "h-index (Highest First)",
+                "Total Citations (Highest First)",
+                "Total Works (Highest First)",
+            ],
         )
         sort_param = {
             "h-index (Highest First)": "summary_stats.h_index:desc",
@@ -754,7 +830,6 @@ with tab3:
         }[rank_by]
 
     with a_col3:
-        # Optional field filter for authors
         field_filter_options = {"All Subjects / Departments": ""}
         if subject_frames:
             for s_name, s_id in field_map.items():
@@ -765,9 +840,10 @@ with tab3:
         )
 
     author_inst_id = selected_ids[author_inst_name]
+    author_inst_clean = display_names_map[author_inst_name]
     author_field_id = field_filter_options[selected_author_field]
 
-    with st.spinner(f"Loading Top 50 researchers for {author_inst_name}..."):
+    with st.spinner(f"Loading Top 50 researchers for {author_inst_clean}..."):
         df_authors = fetch_top_authors(
             author_inst_id,
             sort_metric=sort_param,
@@ -776,7 +852,6 @@ with tab3:
         )
 
     if not df_authors.empty:
-        # Horizontal bar chart of Top 15 authors for presentation impact
         top15 = df_authors.head(15)
         metric_col = (
             "h-index"
@@ -795,7 +870,7 @@ with tab3:
         )
         fig_authors.update_traces(textposition="outside")
         fig_authors.update_layout(
-            title=f"Top 15 Researchers at {author_inst_name} ({rank_by})",
+            title=f"Top 15 Researchers at {author_inst_clean} ({rank_by})",
             yaxis=dict(autorange="reversed", title=""),
             height=460,
             margin=dict(t=45, b=20, l=10, r=40),
@@ -815,7 +890,7 @@ with tab3:
             },
         )
         st.download_button(
-            label=f"⬇️ Download Top {len(df_authors)} Authors ({author_inst_name}) CSV",
+            label=f"⬇️ Download Top {len(df_authors)} Authors ({author_inst_clean}) CSV",
             data=df_authors.to_csv(index=False).encode("utf-8"),
             file_name=f"top_50_authors_{author_inst_id}.csv",
             mime="text/csv",
