@@ -463,7 +463,7 @@ with st.sidebar:
     st.divider()
     year_range = st.slider(
         "📅 Publication Window",
-        min_value=2010,
+        min_value=1950,
         max_value=2026,
         value=(2018, 2026),
     )
