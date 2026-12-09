@@ -42,25 +42,8 @@ st.markdown(
 )
 
 BASE_URL = "https://api.openalex.org"
-
-# 12-color qualitative palette so up to 10 institutes stay visually distinct
 CHART_COLORS = px.colors.qualitative.Bold + px.colors.qualitative.Vivid
-
-# Priority pinned Indian institutions (appear at the top of the master list)
-PINNED_INSTITUTES = {
-    "Indian Institute of Science (IISc Bengaluru)": "I59270414",
-    "Indian Institute of Technology Delhi (IIT Delhi)": "I68891433",
-    "Indian Institute of Technology Bombay (IIT Bombay)": "I162827531",
-    "Indian Institute of Technology Madras (IIT Madras)": "I24676775",
-    "Indian Institute of Technology Kanpur (IIT Kanpur)": "I94234084",
-    "Indian Institute of Technology Kharagpur (IIT Kharagpur)": "I145894827",
-    "University of Delhi": "I110166357",
-    "Jawaharlal Nehru University (JNU)": "I152429107",
-    "All India Institute of Medical Sciences (AIIMS New Delhi)": "I63739035",
-    "Banaras Hindu University (BHU)": "I91357014",
-    "Panjab University": "I51452335",
-    "IISER Pune": "I149521062",
-}
+MAX_SELECTED_INSTITUTES = 10
 
 
 # -----------------------------------------------------------------------------
@@ -87,7 +70,7 @@ def oa_get(endpoint: str, params: dict) -> dict:
 
     for attempt in range(3):
         try:
-            resp = requests.get(url, params=req_params, timeout=25)
+            resp = requests.get(url, params=req_params, timeout=30)
             if resp.status_code == 200:
                 return resp.json()
             if resp.status_code == 429:
@@ -101,71 +84,63 @@ def oa_get(endpoint: str, params: dict) -> dict:
     return {}
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def load_indian_institutions_directory(pages: int = 3) -> dict:
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_all_active_indian_institutions() -> pd.DataFrame:
     """
-    Preload the top 600 Indian institutions (3 pages x 200 per_page) sorted by
-    total research works so users can browse and pick directly from a master dropdown.
+    Fetch EVERY Indian institution in OpenAlex with >= 1 research work
+    (filter=country_code:IN,works_count:>0) via cursor pagination, sorted A -> Z.
+    Refreshes automatically every 6 hours (or manually via Refresh button) so
+    any newly publishing institute appears as soon as its 1st paper is indexed.
     """
-    directory = dict(PINNED_INSTITUTES)
-    seen_ids = set(directory.values())
+    records = []
+    seen_ids = set()
+    cursor = "*"
 
-    for page_num in range(1, pages + 1):
+    while cursor:
         data = oa_get(
             "/institutions",
             {
-                "filter": "country_code:IN",
-                "sort": "works_count:desc",
+                "filter": "country_code:IN,works_count:>0",
                 "per_page": 200,
-                "page": page_num,
+                "cursor": cursor,
                 "select": "id,display_name,geo,works_count",
             },
         )
         results = data.get("results", [])
         if not results:
             break
+
         for item in results:
-            short_id = item["id"].replace("https://openalex.org/", "")
-            if short_id in seen_ids:
+            raw_id = item.get("id", "")
+            short_id = raw_id.replace("https://openalex.org/", "")
+            if not short_id or short_id in seen_ids:
                 continue
             seen_ids.add(short_id)
-            city = (item.get("geo") or {}).get("city", "")
-            works_k = item.get("works_count", 0)
-            label = (
-                f"{item['display_name']} — {city} ({works_k:,} works)"
-                if city
-                else f"{item['display_name']} ({works_k:,} works)"
+
+            name = (item.get("display_name") or "").strip()
+            if not name:
+                continue
+            city = ((item.get("geo") or {}).get("city") or "").strip()
+            works_cnt = int(item.get("works_count") or 0)
+
+            display_label = f"{name} — {city}" if city else name
+            records.append(
+                {
+                    "id": short_id,
+                    "name": name,
+                    "city": city,
+                    "label": display_label,
+                    "works_count": works_cnt,
+                }
             )
-            directory[label] = short_id
-    return directory
 
+        meta = data.get("meta") or {}
+        cursor = meta.get("next_cursor")
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def search_indian_institutions(query: str) -> dict:
-    """Search OpenAlex for any Indian institution not in the preloaded top 600."""
-    if not query or len(query.strip()) < 2:
-        return {}
-    data = oa_get(
-        "/institutions",
-        {
-            "search": query.strip(),
-            "filter": "country_code:IN",
-            "per_page": 25,
-            "select": "id,display_name,ror,works_count,cited_by_count,geo",
-        },
-    )
-    results = {}
-    for item in data.get("results", []):
-        short_id = item["id"].replace("https://openalex.org/", "")
-        city = (item.get("geo") or {}).get("city", "")
-        works_k = item.get("works_count", 0)
-        label = (
-            f"{item['display_name']} — {city} ({works_k:,} works)"
-            if city
-            else f"{item['display_name']} ({works_k:,} works)"
-        )
-        results[label] = short_id
-    return results
+    df = pd.DataFrame(records)
+    if not df.empty:
+        df = df.sort_values(by=["name", "city"], key=lambda col: col.str.lower()).reset_index(drop=True)
+    return df
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -335,62 +310,128 @@ def parse_uploaded_issns(uploaded_file) -> str:
     return "|".join(unique_issns)
 
 
-def short_label(name: str) -> str:
-    """Clean long directory labels for compact chart legends and KPI cards."""
-    return name.split("—")[0].split("(")[0].strip()
+# -----------------------------------------------------------------------------
+# SESSION STATE FOR CHECKBOX SELECTION (MAX 10)
+# -----------------------------------------------------------------------------
+if "checked_inst_ids" not in st.session_state:
+    st.session_state["checked_inst_ids"] = []
 
 
 # -----------------------------------------------------------------------------
-# SIDEBAR CONTROLS
+# SIDEBAR: SINGLE ALPHABETICAL CHECKBOX DROPDOWN (ALL ACTIVE INDIAN INSTITUTES)
 # -----------------------------------------------------------------------------
 with st.sidebar:
     st.header("🏛️ Institute & Filter Setup")
 
-    with st.spinner("Loading Indian Institutions Directory..."):
-        master_directory = load_indian_institutions_directory(pages=3)
+    with st.spinner("Loading all active Indian institutes from OpenAlex (A–Z)..."):
+        df_all_insts = fetch_all_active_indian_institutions()
 
-    # Optional search for smaller colleges outside the top 600
-    search_term = st.text_input(
-        "🔍 Search Additional Indian Colleges",
-        placeholder="Type name if not in dropdown below...",
-    )
-    dynamic_matches = search_indian_institutions(search_term) if search_term else {}
+    total_available = len(df_all_insts)
+    selected_count = len(st.session_state["checked_inst_ids"])
 
-    # Merge master directory (600+ institutes) + any live search hits
-    all_inst_options = {**dynamic_matches, **master_directory}
-    option_names = list(all_inst_options.keys())
-
-    st.caption(f"📚 **{len(all_inst_options)}** Indian institutions ready to select")
-
-    default_target_idx = (
-        option_names.index("Indian Institute of Technology Delhi (IIT Delhi)")
-        if "Indian Institute of Technology Delhi (IIT Delhi)" in option_names
-        else 0
+    # Single unified dropdown popover with checkboxes
+    popover_title = (
+        f"📋 Select Institutes ({selected_count}/{MAX_SELECTED_INSTITUTES} selected)"
+        if selected_count > 0
+        else "📋 Select Indian Institutes (Max 10)"
     )
 
-    target_name = st.selectbox(
-        "🎯 Primary Institute (Dean Showcase)",
-        options=option_names,
-        index=default_target_idx,
-        key="primary_institute_selector",
-    )
+    with st.popover(popover_title, use_container_width=True):
+        st.caption(
+            f"All **{total_available:,}** Indian institutes with ≥1 paper in OpenAlex (A → Z). Check up to **{MAX_SELECTED_INSTITUTES}**."
+        )
 
-    # Ensure peer selection starts empty and never includes the active primary institute
-    if "peer_institutes_selector" in st.session_state:
-        st.session_state["peer_institutes_selector"] = [
-            p
-            for p in st.session_state["peer_institutes_selector"]
-            if p != target_name and p in option_names
-        ]
+        col_f1, col_f2 = st.columns([3, 1])
+        with col_f1:
+            quick_filter = st.text_input(
+                "Filter A–Z list",
+                placeholder="Type institute or city...",
+                label_visibility="collapsed",
+                key="inst_popover_filter",
+            )
+        with col_f2:
+            if st.button("Clear", use_container_width=True):
+                st.session_state["checked_inst_ids"] = []
+                st.rerun()
 
-    peer_names = st.multiselect(
-        "⚖️ Compare Against Peer Institutes (Up to 9 peers = 10 total)",
-        options=[n for n in option_names if n != target_name],
-        default=[],
-        key="peer_institutes_selector",
-        max_selections=9,
-        placeholder="Choose up to 9 peer institutes to compare...",
-    )
+        if selected_count >= MAX_SELECTED_INSTITUTES:
+            st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} institutes selected. Uncheck one to add another.")
+
+        # Filter view while preserving alphabetical order
+        if quick_filter.strip():
+            mask = df_all_insts["label"].str.contains(quick_filter.strip(), case=False, na=False)
+            view_df = df_all_insts[mask].copy()
+        else:
+            view_df = df_all_insts.copy()
+
+        # Keep already-checked institutes visible at the top so user can easily uncheck them
+        checked_set = set(st.session_state["checked_inst_ids"])
+        if checked_set:
+            checked_rows = df_all_insts[df_all_insts["id"].isin(checked_set)]
+            unchecked_rows = view_df[~view_df["id"].isin(checked_set)]
+            display_df = pd.concat([checked_rows, unchecked_rows], ignore_index=True)
+        else:
+            display_df = view_df.reset_index(drop=True)
+
+        # Render scrollable checkbox table (st.data_editor with CheckboxColumn)
+        editor_df = pd.DataFrame(
+            {
+                "Select": display_df["id"].isin(checked_set),
+                "Institute (A–Z)": display_df["label"],
+                "Works": display_df["works_count"],
+                "id": display_df["id"],
+            }
+        )
+
+        edited_df = st.data_editor(
+            editor_df,
+            hide_index=True,
+            use_container_width=True,
+            height=360,
+            disabled=["Institute (A–Z)", "Works", "id"],
+            column_order=["Select", "Institute (A–Z)", "Works"],
+            column_config={
+                "Select": st.column_config.CheckboxColumn(
+                    "✓",
+                    help="Check up to 10 institutes",
+                    default=False,
+                    width="small",
+                ),
+                "Institute (A–Z)": st.column_config.TextColumn(
+                    "Institute (Alphabetical)",
+                    width="large",
+                ),
+                "Works": st.column_config.NumberColumn(
+                    "Papers",
+                    format="%d",
+                    width="small",
+                ),
+            },
+            key="inst_checkbox_editor",
+        )
+
+        # Enforce max 10 cap cleanly
+        newly_checked_ids = edited_df.loc[edited_df["Select"], "id"].tolist()
+        if len(newly_checked_ids) > MAX_SELECTED_INSTITUTES:
+            # Keep previous selection and reject the 11th tick
+            st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} institutes allowed.", icon="⚠️")
+            st.rerun()
+        elif set(newly_checked_ids) != checked_set:
+            # Preserve selection order: keep existing order, append newly checked
+            ordered_updated = [i for i in st.session_state["checked_inst_ids"] if i in newly_checked_ids]
+            for i in newly_checked_ids:
+                if i not in ordered_updated:
+                    ordered_updated.append(i)
+            st.session_state["checked_inst_ids"] = ordered_updated
+            st.rerun()
+
+    col_meta1, col_meta2 = st.columns([2.2, 1])
+    with col_meta1:
+        st.caption(f"📚 **{total_available:,}** active Indian institutes (A–Z)")
+    with col_meta2:
+        if st.button("🔄 Refresh", help="Pull latest institutes from OpenAlex", use_container_width=True):
+            fetch_all_active_indian_institutions.clear()
+            st.rerun()
 
     st.divider()
     year_range = st.slider(
@@ -425,37 +466,63 @@ with st.sidebar:
 
 
 # -----------------------------------------------------------------------------
-# MAIN DASHBOARD HEADER & DATA FETCHING
+# MAIN DASHBOARD HEADER & EMPTY-STATE PROMPT
 # -----------------------------------------------------------------------------
 st.markdown(
     '<div class="main-header">📊 Indian Institutional Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-header">Executive benchmarking across up to 10 Indian institutes, subject-level share, and Top-50 researcher analytics</div>',
+    '<div class="sub-header">Executive benchmarking across all active Indian institutes in OpenAlex (A–Z), subject-level share, and Top-50 researcher analytics</div>',
     unsafe_allow_html=True,
 )
 
-selected_names = [target_name] + peer_names
-selected_ids = {name: all_inst_options[name] for name in selected_names}
-display_names_map = {name: short_label(name) for name in selected_names}
+checked_ids = st.session_state["checked_inst_ids"]
 
-# Ensure unique short display labels if two institutions share a prefix
-seen_short = {}
-for full_n, s_n in list(display_names_map.items()):
-    if s_n in seen_short:
-        display_names_map[full_n] = full_n.split("(")[0].strip()
-    seen_short[display_names_map[full_n]] = True
+if not checked_ids:
+    st.info(
+        "👈 Open **Select Indian Institutes (Max 10)** in the left sidebar and tick checkboxes for 1 to 10 institutes to generate their comparative charts, subject breakdown, and Top-50 researchers."
+    )
+    st.stop()
 
-target_short = display_names_map[target_name]
+# Map selected IDs to their clean names from the master dataframe
+selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
+id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
 
+# Maintain exact order in which the user checked the institutes
+ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
+selected_names = []
+selected_ids = {}
+seen_short_names = set()
+
+for iid in ordered_ids:
+    meta = id_to_meta[iid]
+    short_n = meta["name"]
+    if short_n in seen_short_names and meta["city"]:
+        short_n = f"{meta['name']} ({meta['city']})"
+    seen_short_names.add(short_n)
+    selected_names.append(short_n)
+    selected_ids[short_n] = iid
+
+# Allow user to choose which of the checked institutes is highlighted as the "Dean Showcase" focus
+if len(selected_names) > 1:
+    target_short = st.selectbox(
+        "🎯 Highlighted Focus Institute (for Share % & Peer Comparison KPIs):",
+        options=selected_names,
+        index=0,
+    )
+else:
+    target_short = selected_names[0]
+
+# -----------------------------------------------------------------------------
+# DATA FETCHING FOR SELECTED INSTITUTES
+# -----------------------------------------------------------------------------
 with st.spinner(f"Fetching live bibliometric intelligence for {len(selected_names)} institute(s)..."):
     yearly_frames = []
     oa_rows = []
     summary_rows = []
 
-    for name, iid in selected_ids.items():
-        clean_name = display_names_map[name]
+    for clean_name, iid in selected_ids.items():
         details = fetch_institution_details(iid)
         df_yr = fetch_yearly_output(iid, year_range, include_children, issn_filter_str)
         oa_dict = fetch_oa_breakdown(iid, year_range, include_children, issn_filter_str)
@@ -656,8 +723,7 @@ with tab1:
 with tab2:
     st.subheader("🔬 Broad Academic Field Comparison")
     subject_frames = []
-    for name, iid in selected_ids.items():
-        clean_name = display_names_map[name]
+    for clean_name, iid in selected_ids.items():
         df_sub = fetch_subject_breakdown(
             iid,
             year_range,
@@ -705,11 +771,7 @@ with tab2:
             )
             .reset_index()
         )
-        clean_selected_order = [
-            display_names_map[n]
-            for n in selected_names
-            if display_names_map[n] in pivot_fields.columns
-        ]
+        clean_selected_order = [n for n in selected_names if n in pivot_fields.columns]
         pivot_fields = pivot_fields[["Subject"] + clean_selected_order]
         pivot_fields["Group Total"] = pivot_fields[clean_selected_order].sum(axis=1)
         if target_short in pivot_fields.columns:
@@ -760,8 +822,7 @@ with tab2:
         if chosen_field:
             chosen_fid = field_map[chosen_field]
             sub_drill_frames = []
-            for name, iid in selected_ids.items():
-                clean_name = display_names_map[name]
+            for clean_name, iid in selected_ids.items():
                 df_sf = fetch_subject_breakdown(
                     iid,
                     year_range,
@@ -811,7 +872,7 @@ with tab3:
     a_col1, a_col2, a_col3 = st.columns([1.3, 1.0, 1.0])
 
     with a_col1:
-        author_inst_name = st.selectbox(
+        author_inst_clean = st.selectbox(
             "Select Institute to View Top 50 Authors:",
             options=selected_names,
             index=0,
@@ -841,8 +902,7 @@ with tab3:
             options=list(field_filter_options.keys()),
         )
 
-    author_inst_id = selected_ids[author_inst_name]
-    author_inst_clean = display_names_map[author_inst_name]
+    author_inst_id = selected_ids[author_inst_clean]
     author_field_id = field_filter_options[selected_author_field]
 
     with st.spinner(f"Loading Top 50 researchers for {author_inst_clean}..."):
