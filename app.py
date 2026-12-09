@@ -44,12 +44,9 @@ st.markdown(
 BASE_URL = "https://api.openalex.org"
 
 # 12-color qualitative palette so up to 10 institutes stay visually distinct
-CHART_COLORS = (
-    px.colors.qualitative.Bold
-    + px.colors.qualitative.Vivid
-)
+CHART_COLORS = px.colors.qualitative.Bold + px.colors.qualitative.Vivid
 
-# Priority pinned Indian institutions (appear at the very top of the master list)
+# Priority pinned Indian institutions (appear at the top of the master list)
 PINNED_INSTITUTES = {
     "Indian Institute of Science (IISc Bengaluru)": "I59270414",
     "Indian Institute of Technology Delhi (IIT Delhi)": "I68891433",
@@ -375,23 +372,24 @@ with st.sidebar:
         "🎯 Primary Institute (Dean Showcase)",
         options=option_names,
         index=default_target_idx,
+        key="primary_institute_selector",
     )
 
-    default_peers = [
-        name
-        for name in [
-            "Indian Institute of Science (IISc Bengaluru)",
-            "Indian Institute of Technology Bombay (IIT Bombay)",
-            "Indian Institute of Technology Madras (IIT Madras)",
+    # Ensure peer selection starts empty and never includes the active primary institute
+    if "peer_institutes_selector" in st.session_state:
+        st.session_state["peer_institutes_selector"] = [
+            p
+            for p in st.session_state["peer_institutes_selector"]
+            if p != target_name and p in option_names
         ]
-        if name != target_name and name in option_names
-    ][:3]
 
     peer_names = st.multiselect(
         "⚖️ Compare Against Peer Institutes (Up to 9 peers = 10 total)",
         options=[n for n in option_names if n != target_name],
-        default=default_peers,
+        default=[],
+        key="peer_institutes_selector",
         max_selections=9,
+        placeholder="Choose up to 9 peer institutes to compare...",
     )
 
     st.divider()
@@ -517,10 +515,10 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric(
     label=f"📄 {target_short} Output ({year_range[0]}–{year_range[1]})",
     value=f"{target_works:,}",
-    delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else "Baseline",
+    delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else "Single Institute View",
 )
 k2.metric(
-    label=f"🥧 Share Across {len(selected_names)} Institutes",
+    label=f"🥧 Share Across {len(selected_names)} Institute(s)",
     value=f"{target_share_pct}%",
     delta=f"Out of {total_group_works:,} total papers",
     delta_color="off",
@@ -707,7 +705,11 @@ with tab2:
             )
             .reset_index()
         )
-        clean_selected_order = [display_names_map[n] for n in selected_names if display_names_map[n] in pivot_fields.columns]
+        clean_selected_order = [
+            display_names_map[n]
+            for n in selected_names
+            if display_names_map[n] in pivot_fields.columns
+        ]
         pivot_fields = pivot_fields[["Subject"] + clean_selected_order]
         pivot_fields["Group Total"] = pivot_fields[clean_selected_order].sum(axis=1)
         if target_short in pivot_fields.columns:
