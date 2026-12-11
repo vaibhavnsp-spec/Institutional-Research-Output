@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import math
 from urllib.parse import quote_plus
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
@@ -347,7 +348,6 @@ def extract_author_email_from_works(author_short_id: str, api_key_str: str = "")
                     matches = EMAIL_REGEX.findall(raw_aff)
                     for email in matches:
                         cleaned = email.rstrip(".,;:)")
-                        # Ignore generic editorial/publisher system addresses
                         if not any(
                             skip in cleaned.lower()
                             for skip in ("editorial", "support@", "permission", "reprint", "elsevier", "springer", "wiley")
@@ -362,45 +362,65 @@ def fetch_top_authors(
     inst_display_name: str,
     sort_metric: str = "summary_stats.h_index:desc",
     topic_field_id: str = "",
-    limit: int = 50,
+    limit: int = 100,
+    extract_emails: bool = True,
     api_key_str: str = "",
 ) -> pd.DataFrame:
     filters = [f"last_known_institutions.id:{inst_id}"]
     if topic_field_id:
         filters.append(f"topics.field.id:{topic_field_id}")
 
-    data = oa_get(
-        "/authors",
-        {
-            "filter": ",".join(filters),
-            "sort": sort_metric,
-            "per_page": limit,
-            "select": "id,display_name,orcid,works_count,cited_by_count,summary_stats,topics",
-        },
-        api_key_override=api_key_str,
-    )
-    authors_raw = data.get("results", [])
+    authors_raw = []
+    seen_author_ids = set()
+    page_size = min(200, limit)
+    total_pages = math.ceil(limit / page_size)
+
+    for page_num in range(1, total_pages + 1):
+        data = oa_get(
+            "/authors",
+            {
+                "filter": ",".join(filters),
+                "sort": sort_metric,
+                "per_page": page_size,
+                "page": page_num,
+                "select": "id,display_name,orcid,works_count,cited_by_count,summary_stats,topics",
+            },
+            api_key_override=api_key_str,
+        )
+        results = data.get("results", [])
+        if not results:
+            break
+        for a in results:
+            aid = a.get("id", "")
+            if aid and aid not in seen_author_ids:
+                seen_author_ids.add(aid)
+                authors_raw.append(a)
+                if len(authors_raw) >= limit:
+                    break
+        if len(authors_raw) >= limit or len(results) < page_size:
+            break
+
     if not authors_raw:
         return pd.DataFrame()
 
-    # Fetch embedded corresponding emails in parallel across all returned authors
-    author_ids = [
-        a.get("id", "").replace("https://openalex.org/", "")
-        for a in authors_raw
-        if a.get("id")
-    ]
     email_lookup = {}
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        future_to_id = {
-            pool.submit(extract_author_email_from_works, aid, api_key_str): aid
-            for aid in author_ids
-        }
-        for fut in as_completed(future_to_id):
-            aid = future_to_id[fut]
-            try:
-                email_lookup[aid] = fut.result()
-            except Exception:
-                email_lookup[aid] = "—"
+    if extract_emails:
+        author_ids = [
+            a.get("id", "").replace("https://openalex.org/", "")
+            for a in authors_raw
+            if a.get("id")
+        ]
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            future_to_id = {
+                pool.submit(extract_author_email_from_works, aid, api_key_str): aid
+                for aid in author_ids
+            }
+            for fut in as_completed(future_to_id):
+                aid = future_to_id[fut]
+                try:
+                    email_lookup[aid] = fut.result()
+                except Exception:
+                    email_lookup[aid] = "—"
 
     rows = []
     for idx, author in enumerate(authors_raw, start=1):
@@ -410,7 +430,7 @@ def fetch_top_authors(
         short_aid = oa_url.replace("https://openalex.org/", "")
         author_name = author.get("display_name", "Unknown")
         orcid_url = author.get("orcid") or ""
-        extracted_email = email_lookup.get(short_aid, "—")
+        extracted_email = email_lookup.get(short_aid, "—") if extract_emails else "Not scanned"
         faculty_search_url = f"https://www.google.com/search?q={quote_plus(f'{author_name} {inst_display_name} email')}"
 
         rows.append(
@@ -643,7 +663,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, and Top-50 researchers."
+        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, and Top Researchers."
     )
     st.stop()
 
@@ -685,7 +705,7 @@ with top_ctrl2:
         options=[
             "📈 Executive Share & Trends",
             "🔬 Subject-Wise Comparative",
-            "🎓 Top 50 Researchers",
+            "🎓 Top Researchers Directory",
         ],
         horizontal=True,
     )
@@ -1168,15 +1188,15 @@ elif active_view == "🔬 Subject-Wise Comparative":
 
 
 # =============================================================================
-# VIEW 3: TOP 50 RESEARCHERS (WITH CORRESPONDING EMAILS & ORCID LINKS)
+# VIEW 3: TOP RESEARCHERS DIRECTORY (50 / 100 / 200 / 500 + EMAILS)
 # =============================================================================
-elif active_view == "🎓 Top 50 Researchers":
-    st.subheader("🎓 Top 50 Affiliated Researchers Leaderboard")
-    a_col1, a_col2, a_col3 = st.columns([1.3, 1.0, 1.0])
+elif active_view == "🎓 Top Researchers Directory":
+    st.subheader("🎓 Top Affiliated Researchers Leaderboard")
+    a_col1, a_col2, a_col3, a_col4 = st.columns([1.25, 0.95, 0.75, 1.05])
 
     with a_col1:
         author_inst_clean = st.selectbox(
-            "Select Organization to View Top 50 Authors:",
+            "Select Organization:",
             options=selected_names,
             index=0,
         )
@@ -1196,6 +1216,13 @@ elif active_view == "🎓 Top 50 Researchers":
         }[rank_by]
 
     with a_col3:
+        author_limit = st.selectbox(
+            "Number of Researchers:",
+            options=[50, 100, 200, 500],
+            index=1,  # Default: Top 100
+        )
+
+    with a_col4:
         df_single_fields = fetch_subject_breakdown(
             selected_ids[author_inst_clean],
             year_range,
@@ -1210,20 +1237,33 @@ elif active_view == "🎓 Top 50 Researchers":
                 field_filter_options[r["Subject"]] = r["Subject_ID"]
 
         selected_author_field = st.selectbox(
-            "Filter Researchers by Subject:",
+            "Filter by Subject:",
             options=list(field_filter_options.keys()),
         )
+
+    scan_emails_now = st.checkbox(
+        "📧 Extract corresponding-author emails from recent publications",
+        value=(author_limit <= 100),
+        help="Automatically enabled for Top 50 & 100. For Top 200–500, check this box if you want to scan publication metadata for emails (takes ~15–25 seconds).",
+    )
 
     author_inst_id = selected_ids[author_inst_clean]
     author_field_id = field_filter_options[selected_author_field]
 
-    with st.spinner(f"Loading Top 50 researchers & extracting corresponding emails for {author_inst_clean}..."):
+    spinner_msg = (
+        f"Loading Top {author_limit} researchers & scanning publication metadata for emails ({author_inst_clean})..."
+        if scan_emails_now
+        else f"Loading Top {author_limit} researchers for {author_inst_clean}..."
+    )
+
+    with st.spinner(spinner_msg):
         df_authors = fetch_top_authors(
             author_inst_id,
             inst_display_name=author_inst_clean,
             sort_metric=sort_param,
             topic_field_id=author_field_id,
-            limit=50,
+            limit=author_limit,
+            extract_emails=scan_emails_now,
             api_key_str=current_api_key,
         )
 
@@ -1260,16 +1300,18 @@ elif active_view == "🎓 Top 50 Researchers":
         )
         st.plotly_chart(fig_authors, use_container_width=True, config=PLOTLY_CONFIG)
 
-        emails_found_count = int((df_authors["Email (from Publications)"] != "—").sum())
-        st.markdown(
-            f"#### 📋 Complete Top {len(df_authors)} Researchers Directory "
-            f"*(Extracted {emails_found_count} corresponding emails from published affiliation metadata)*"
-        )
+        if scan_emails_now:
+            emails_found_count = int((df_authors["Email (from Publications)"] != "—").sum())
+            email_subtitle = f"*(Extracted {emails_found_count} corresponding emails from published affiliation metadata)*"
+        else:
+            email_subtitle = "*(Email scan paused for fast loading — tick the checkbox above to extract emails)*"
+
+        st.markdown(f"#### 📋 Complete Top {len(df_authors)} Researchers Directory {email_subtitle}")
         st.dataframe(
             df_authors,
             use_container_width=True,
             hide_index=True,
-            height=520,
+            height=540,
             column_config={
                 "ORCID": st.column_config.LinkColumn(
                     "ORCID", display_text="ORCID ↗"
@@ -1283,9 +1325,9 @@ elif active_view == "🎓 Top 50 Researchers":
             },
         )
         st.download_button(
-            label=f"⬇️ Download Top {len(df_authors)} Authors & Emails ({author_inst_clean}) CSV",
+            label=f"⬇️ Download Top {len(df_authors)} Researchers ({author_inst_clean}) CSV",
             data=df_authors.to_csv(index=False).encode("utf-8"),
-            file_name=f"top_50_authors_{author_inst_id}.csv",
+            file_name=f"top_{len(df_authors)}_authors_{author_inst_id}.csv",
             mime="text/csv",
         )
     else:
