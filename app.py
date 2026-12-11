@@ -129,6 +129,24 @@ TYPE_DISPLAY_LABELS = {
     "other": "Other",
 }
 
+# Mapping OpenAlex 26 Field IDs to Commercial Corporate R&D Sectors
+CORPORATE_SECTORS = {
+    "All Corporate Sectors": None,
+    "💻 IT, Software, AI & Telecom": {"17", "18"},
+    "💊 Pharma, Biotech & Life Sciences": {"30", "13", "24"},
+    "🏥 Healthcare, Hospitals & Diagnostics": {"27", "36", "29", "35"},
+    "⚙️ Engineering, Manufacturing & Automotive": {"22", "25", "31", "26"},
+    "🧪 Chemicals, Energy & Petrochemicals": {"16", "15", "21", "23", "19"},
+    "🌾 Agri-Business, Food & Consumer Goods": {"11", "34"},
+    "💼 Banking, Finance & Management": {"14", "20", "33", "32", "12"},
+}
+
+FIELD_ID_TO_CORP_SECTOR = {}
+for _sec_label, _fids in CORPORATE_SECTORS.items():
+    if _fids:
+        for _fid in _fids:
+            FIELD_ID_TO_CORP_SECTOR[_fid] = _sec_label
+
 EMAIL_REGEX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
@@ -170,11 +188,29 @@ def oa_get(endpoint: str, params: dict, api_key_override: str = "") -> dict:
     return {}
 
 
+def classify_corporate_sector(topics_list: list) -> str:
+    """Assign primary commercial R&D sector from an organization's top OpenAlex topic fields."""
+    if not topics_list:
+        return "🌐 Diversified / Other R&D"
+    sector_scores = {}
+    for idx, t in enumerate(topics_list[:10]):
+        field_obj = t.get("field") or {}
+        fid = (field_obj.get("id") or "").replace("https://openalex.org/fields/", "").replace("https://openalex.org/", "")
+        cnt = int(t.get("count") or (10 - idx))
+        sec = FIELD_ID_TO_CORP_SECTOR.get(fid)
+        if sec:
+            sector_scores[sec] = sector_scores.get(sec, 0) + cnt
+    if not sector_scores:
+        return "🌐 Diversified / Other R&D"
+    return max(sector_scores.items(), key=lambda x: x[1])[0]
+
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
     """
     Fetch ALL Indian organizations (Academic, Corporate, Government, Healthcare, etc.)
-    in OpenAlex with >= 1 research work (filter=country_code:IN,works_count:>0), sorted A -> Z.
+    in OpenAlex with >= 1 research work (filter=country_code:IN,works_count:>0), sorted A -> Z,
+    and classify Corporate organizations into primary R&D sectors.
     """
     records = []
     seen_ids = set()
@@ -191,10 +227,21 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
             return
         city = ((item.get("geo") or {}).get("city") or "").strip()
         works_cnt = int(item.get("works_count") or 0)
+        cited_cnt = int(item.get("cited_by_count") or 0)
+        stats = item.get("summary_stats") or {}
+        h_idx = int(stats.get("h_index") or 0)
+        cites_2yr = round(float(stats.get("2yr_mean_citedness") or 0.0), 2)
         raw_type = (item.get("type") or "other").strip().lower()
         type_label = TYPE_DISPLAY_LABELS.get(raw_type, raw_type.title())
 
+        corp_sector = (
+            classify_corporate_sector(item.get("topics") or [])
+            if raw_type == "company"
+            else "Non-Corporate"
+        )
+
         base_label = f"{name} — {city}" if city else name
+        sector_suffix = f" • {corp_sector.split(' ', 1)[-1]}" if raw_type == "company" else ""
         records.append(
             {
                 "id": short_id,
@@ -202,10 +249,16 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
                 "city": city,
                 "type_raw": raw_type,
                 "type_label": type_label,
-                "label": f"{base_label} [{type_label}]",
+                "corp_sector": corp_sector,
+                "label": f"{base_label} [{type_label}{sector_suffix}]",
                 "works_count": works_cnt,
+                "cited_by_count": cited_cnt,
+                "h_index": h_idx,
+                "cites_2yr": cites_2yr,
             }
         )
+
+    select_cols = "id,display_name,geo,works_count,cited_by_count,summary_stats,type,topics"
 
     if api_key_str:
         cursor = "*"
@@ -216,7 +269,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
                     "filter": "country_code:IN,works_count:>0",
                     "per_page": 200,
                     "cursor": cursor,
-                    "select": "id,display_name,geo,works_count,type",
+                    "select": select_cols,
                 },
                 api_key_override=api_key_str,
             )
@@ -235,7 +288,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
                     "sort": "works_count:desc",
                     "per_page": 100,
                     "page": page_num,
-                    "select": "id,display_name,geo,works_count,type",
+                    "select": select_cols,
                 },
             )
             results = data.get("results", [])
@@ -492,21 +545,64 @@ def fetch_top_venues_and_publishers(
 
 
 # -----------------------------------------------------------------------------
-# STRATEGIC R&D FOCUS & COMMERCIAL BETS HELPERS (100% OPENALEX)
+# STRATEGIC R&D FOCUS & SUPPORTING REFERENCES HELPERS (100% OPENALEX)
 # -----------------------------------------------------------------------------
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_topic_supporting_works(
+    inst_id: str,
+    topic_short_id: str,
+    recent_range: tuple,
+    include_children: bool,
+    issn_filter_str: str = "",
+    api_key_str: str = "",
+) -> list:
+    """Fetch top 3 most-cited supporting works for a given organization + niche topic."""
+    f_str = build_works_filter(inst_id, recent_range, include_children, issn_filter_str)
+    f_str += f",primary_topic.id:{topic_short_id}"
+    data = oa_get(
+        "/works",
+        {
+            "filter": f_str,
+            "sort": "cited_by_count:desc",
+            "per_page": 3,
+            "select": "id,doi,title,publication_year,cited_by_count,primary_location",
+        },
+        api_key_override=api_key_str,
+    )
+    refs = []
+    for w in data.get("results", []):
+        title = (w.get("title") or "Untitled Work").strip()
+        doi = w.get("doi") or w.get("id") or ""
+        yr = w.get("publication_year") or ""
+        cites = int(w.get("cited_by_count") or 0)
+        src = ((w.get("primary_location") or {}).get("source") or {}).get("display_name") or ""
+        refs.append(
+            {
+                "title": title,
+                "url": doi,
+                "year": yr,
+                "citations": cites,
+                "venue": src,
+            }
+        )
+    return refs
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_strategic_rd_intelligence(
     inst_id: str,
     year_range: tuple,
     include_children: bool,
     issn_filter_str: str = "",
+    field_id_filter: str = "",
     api_key_str: str = "",
 ) -> dict:
     """
-    Extracts 3 commercial & strategic R&D signals from OpenAlex:
+    Extracts 3 commercial & strategic R&D signals from OpenAlex + supporting anchor references:
     1. Granular Topic Velocity (comparing earlier half vs recent half across 4,516 topics)
     2. Active Grant Funders & Funding Money Trails (group_by=funders.id)
     3. External R&D Co-Authorship Partners (group_by=authorships.institutions.id)
+    4. Top 3 Supporting Reference Papers for each of the Top 10 Surging Topics
     """
     start_yr, end_yr = year_range
     span = end_yr - start_yr
@@ -518,9 +614,9 @@ def fetch_strategic_rd_intelligence(
         early_range = (max(1950, start_yr - 3), max(1950, start_yr - 1))
         recent_range = (start_yr, end_yr)
 
-    f_full = build_works_filter(inst_id, year_range, include_children, issn_filter_str)
-    f_early = build_works_filter(inst_id, early_range, include_children, issn_filter_str)
-    f_recent = build_works_filter(inst_id, recent_range, include_children, issn_filter_str)
+    f_full = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
+    f_early = build_works_filter(inst_id, early_range, include_children, issn_filter_str, field_id_filter)
+    f_recent = build_works_filter(inst_id, recent_range, include_children, issn_filter_str, field_id_filter)
 
     def _get_group(filter_s: str, grp_by: str, per_p: int = 100):
         return oa_get(
@@ -559,7 +655,7 @@ def fetch_strategic_rd_intelligence(
         c_early = early_map.get(tid, (t_name, 0))[1]
         c_recent = recent_map.get(tid, (t_name, 0))[1]
         total_t = c_early + c_recent
-        if total_t < 5:
+        if total_t < 3:
             continue
         if c_early > 0:
             growth_pct = round(((c_recent - c_early) / c_early) * 100, 1)
@@ -567,6 +663,7 @@ def fetch_strategic_rd_intelligence(
             growth_pct = 100.0 if c_recent > 0 else 0.0
         topic_rows.append(
             {
+                "Topic_ID": tid,
                 "Topic": t_name,
                 f"Earlier ({early_range[0]}–{early_range[1]})": c_early,
                 f"Recent ({recent_range[0]}–{recent_range[1]})": c_recent,
@@ -577,8 +674,29 @@ def fetch_strategic_rd_intelligence(
         )
 
     df_topics = pd.DataFrame(topic_rows)
+    topic_refs_map = {}
     if not df_topics.empty:
         df_topics = df_topics.sort_values(by=["Net Gain", "Total Works"], ascending=[False, False]).reset_index(drop=True)
+        top10_tids = df_topics.head(10)["Topic_ID"].tolist()
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            futs = {
+                pool.submit(
+                    fetch_topic_supporting_works,
+                    inst_id,
+                    tid,
+                    recent_range,
+                    include_children,
+                    issn_filter_str,
+                    api_key_str,
+                ): tid
+                for tid in top10_tids
+            }
+            for fut in as_completed(futs):
+                tid = futs[fut]
+                try:
+                    topic_refs_map[tid] = fut.result()
+                except Exception:
+                    topic_refs_map[tid] = []
 
     funder_rows = []
     for g in res_funders.get("group_by", []):
@@ -608,6 +726,7 @@ def fetch_strategic_rd_intelligence(
         "early_range": early_range,
         "recent_range": recent_range,
         "df_topics": df_topics,
+        "topic_refs_map": topic_refs_map,
         "df_funders": pd.DataFrame(funder_rows[:20]),
         "df_partners": pd.DataFrame(partner_rows[:20]),
     }
@@ -1051,7 +1170,6 @@ def build_executive_visit_report_html(
         fig_sf = px.bar(title="No subfield data available")
     sf_json = fig_sf.to_json()
 
-    # Chart 6: Top Publishers Across Selected Organizations
     if not df_publishers_all.empty:
         top10_pubs = (
             df_publishers_all.groupby("Publisher")["Works"]
@@ -1083,7 +1201,6 @@ def build_executive_visit_report_html(
         fig_pub = px.bar(title="No publisher data available")
     pub_json = fig_pub.to_json()
 
-    # Table 1: Peer Scorecard
     scorecard_rows_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
@@ -1102,7 +1219,6 @@ def build_executive_visit_report_html(
         </tr>
         """
 
-    # Table 2: Complete Subject-Wise Bifurcation Matrix
     ordered_short_cols = [str(r["ShortName"]) for _, r in ranked_summary.iterrows()]
     subject_matrix_header_html = "".join(
         [f'<th style="text-align:right;">{esc(sc)}</th>' for sc in ordered_short_cols]
@@ -1140,7 +1256,6 @@ def build_executive_visit_report_html(
         colspan_cnt = len(ordered_short_cols) + 4
         subject_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subject breakdown available for active filters.</td></tr>'
 
-    # Table 3: Top Subfields Bifurcation Matrix
     subfield_matrix_rows_html = ""
     if not df_subfields_all.empty:
         piv_sf = (
@@ -1175,7 +1290,6 @@ def build_executive_visit_report_html(
         colspan_cnt = len(ordered_short_cols) + 4
         subfield_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subfield breakdown available.</td></tr>'
 
-    # Table 4: Top 20 Publishing Venues (Journals & Book Series) at Focus Org
     venue_rows_html = ""
     matched_venues = 0
     if not df_venues_target.empty:
@@ -1651,7 +1765,7 @@ def build_executive_visit_report_html(
 
 
 # -----------------------------------------------------------------------------
-# REPORT 2: STRATEGIC R&D FOCUS & COMMERCIAL BETS DOSSIER (100% OPENALEX)
+# REPORT 2: STRATEGIC R&D FOCUS & COMMERCIAL BETS DOSSIER (WITH REFERENCES)
 # -----------------------------------------------------------------------------
 def build_strategic_rd_report_html(
     target_org: str,
@@ -1660,17 +1774,20 @@ def build_strategic_rd_report_html(
     intel_bundle: dict,
     year_range: tuple,
     include_children: bool,
+    field_scope_label: str = "All Research Fields",
     prepared_by: str = "Strategic Research Intelligence & Product Advisory Team",
 ) -> str:
     """
     Separate dedicated executive report revealing where a corporate R&D lab or university
-    is focusing its investments: surging niche topics, active grant funders, and co-publishing partners.
+    is focusing its investments: surging niche topics with clickable supporting DOI references,
+    active grant funders, and co-publishing partners.
     """
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
     early_r = intel_bundle["early_range"]
     recent_r = intel_bundle["recent_range"]
     df_topics = intel_bundle["df_topics"]
+    topic_refs_map = intel_bundle.get("topic_refs_map") or {}
     df_funders = intel_bundle["df_funders"]
     df_partners = intel_bundle["df_partners"]
 
@@ -1682,7 +1799,6 @@ def build_strategic_rd_report_html(
     early_col = f"Earlier ({early_r[0]}–{early_r[1]})"
     recent_col = f"Recent ({recent_r[0]}–{recent_r[1]})"
 
-    # Build strategic takeaways
     bet_bullets = []
     if not df_topics.empty:
         top_bet = df_topics.iloc[0]
@@ -1716,7 +1832,6 @@ def build_strategic_rd_report_html(
 
     bullets_html = "".join([f"<li>{b}</li>" for b in bet_bullets])
 
-    # Chart 1: Surging Niche Topics (Earlier vs Recent Grouped Bar)
     if not df_topics.empty:
         top12_t = df_topics.head(12).copy()
         t_melt = top12_t.melt(
@@ -1747,7 +1862,6 @@ def build_strategic_rd_report_html(
         fig_vel = px.bar(title="No topic velocity data available")
     vel_json = fig_vel.to_json()
 
-    # Chart 2: Top Grant Funders
     if not df_funders.empty:
         fig_fnd = px.bar(
             df_funders.head(10),
@@ -1768,7 +1882,6 @@ def build_strategic_rd_report_html(
         fig_fnd = px.bar(title="No funder acknowledgments indexed")
     fnd_json = fig_fnd.to_json()
 
-    # Chart 3: Top External R&D Partners
     if not df_partners.empty:
         fig_prt = px.bar(
             df_partners.head(10),
@@ -1789,16 +1902,40 @@ def build_strategic_rd_report_html(
         fig_prt = px.bar(title="No external co-authorship partners indexed")
     prt_json = fig_prt.to_json()
 
-    # Table 1: Top 20 Emerging Niche Topics
+    # Table 1: Top 20 Emerging Niche Topics WITH Supporting Reference Citations
     topic_rows_html = ""
     if not df_topics.empty:
         for idx, tr in df_topics.head(20).iterrows():
+            tid = str(tr["Topic_ID"])
             mom = float(tr["Momentum (%)"])
             mom_color = "#16A34A" if mom > 25 else ("#2563EB" if mom >= 0 else "#64748B")
+            refs = topic_refs_map.get(tid) or []
+            if refs:
+                ref_links = []
+                for r_item in refs:
+                    r_title = esc(str(r_item["title"])[:95]) + ("…" if len(str(r_item["title"])) > 95 else "")
+                    r_url = esc(str(r_item["url"]))
+                    r_yr = esc(str(r_item["year"]))
+                    r_cites = int(r_item["citations"])
+                    r_venue = esc(str(r_item["venue"])[:42])
+                    venue_txt = f" • <em>{r_venue}</em>" if r_venue else ""
+                    ref_links.append(
+                        f'<div style="margin-bottom:3px;font-size:10px;line-height:1.3;">'
+                        f'📄 <a href="{r_url}" target="_blank" style="color:#1D4ED8;text-decoration:none;">{r_title}</a> '
+                        f'<span style="color:#64748B;">({r_yr}{venue_txt} • {r_cites:,} cites)</span>'
+                        f'</div>'
+                    )
+                refs_cell_html = "".join(ref_links)
+            else:
+                refs_cell_html = '<span style="color:#94A3B8;font-size:10px;">Indexed in OpenAlex topic cluster</span>'
+
             topic_rows_html += f"""
             <tr>
                 <td>{idx+1}</td>
-                <td><strong>{esc(str(tr['Topic']))}</strong></td>
+                <td>
+                    <strong>{esc(str(tr['Topic']))}</strong>
+                    <div style="margin-top:4px;">{refs_cell_html}</div>
+                </td>
                 <td style="text-align:right;">{int(tr[early_col]):,}</td>
                 <td style="text-align:right;font-weight:700;">{int(tr[recent_col]):,}</td>
                 <td style="text-align:right;">+{int(tr['Net Gain']):,}</td>
@@ -1808,7 +1945,6 @@ def build_strategic_rd_report_html(
     else:
         topic_rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;">No emerging topic velocity data available.</td></tr>'
 
-    # Table 2: Grant Funders & Partners Side-by-Side
     funder_rows_html = ""
     if not df_funders.empty:
         for idx, fr in df_funders.head(15).iterrows():
@@ -2011,7 +2147,7 @@ def build_strategic_rd_report_html(
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, grant funding & industry alliances</span>
+    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, supporting DOIs, grant funding & alliances</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
@@ -2019,7 +2155,7 @@ def build_strategic_rd_report_html(
     <div class="hero">
       <div class="hero-badge">{esc(target_category)} Sector • R&D Investment & Commercial Focus Signal</div>
       <h1>{esc(target_org)}</h1>
-      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Grant Money Trails & Co-Development Partners ({year_range[0]}–{year_range[1]})</p>
+      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Supporting Citations & Grant Trails ({year_range[0]}–{year_range[1]} • Domain: {esc(field_scope_label)})</p>
       <div class="hero-meta">
         <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
         <span>Date: <strong>{today_str}</strong> • Scope: {'Parent + Affiliated Centres' if include_children else 'Parent ROR Entity'}</span>
@@ -2060,16 +2196,16 @@ def build_strategic_rd_report_html(
         <div id="chart_vel" style="width:100%;height:430px;"></div>
       </div>
 
-      <h2 class="sec-head">📈 Top 20 Emerging Niche Topics & Allied Technology Shifts</h2>
+      <h2 class="sec-head">📈 Top 20 Emerging Niche Topics & Supporting Evidence Citations</h2>
       <table>
         <thead>
           <tr>
             <th style="width:36px;">#</th>
-            <th>Granular Research Topic (OpenAlex 4,516-Topic Taxonomy)</th>
-            <th style="text-align:right;width:115px;">{esc(early_col)}</th>
-            <th style="text-align:right;width:115px;">{esc(recent_col)}</th>
-            <th style="text-align:right;width:85px;">Net Gain</th>
-            <th style="text-align:right;width:95px;">Velocity %</th>
+            <th>Granular Research Topic & Supporting Publications (Clickable DOIs)</th>
+            <th style="text-align:right;width:105px;">{esc(early_col)}</th>
+            <th style="text-align:right;width:105px;">{esc(recent_col)}</th>
+            <th style="text-align:right;width:80px;">Net Gain</th>
+            <th style="text-align:right;width:85px;">Velocity %</th>
           </tr>
         </thead>
         <tbody>
@@ -2179,7 +2315,7 @@ def clear_all_selections():
 
 
 # -----------------------------------------------------------------------------
-# SIDEBAR: CATEGORY FILTER + SINGLE ALPHABETICAL CHECKBOX DROPDOWN
+# SIDEBAR: CATEGORY FILTER + CORPORATE SECTOR FILTER + A-Z PICKER
 # -----------------------------------------------------------------------------
 with st.sidebar:
     st.header("🏛️ Organization & Filter Setup")
@@ -2196,10 +2332,32 @@ with st.sidebar:
     )
     allowed_types = CATEGORY_OPTIONS[selected_category_label]
 
+    # Conditional Corporate Industry Sector Sub-Filter
+    selected_corp_sector = "All Corporate Sectors"
+    if allowed_types is None or allowed_types == ["company"]:
+        selected_corp_sector = st.selectbox(
+            "🏭 Corporate Industry Sector",
+            options=list(CORPORATE_SECTORS.keys()),
+            index=0,
+            help="Filter corporate R&D organizations by primary industry sector (IT/AI, Pharma/Biotech, Engineering, Energy, etc.).",
+        )
+
     if allowed_types and not df_all_insts.empty:
         df_category_filtered = df_all_insts[df_all_insts["type_raw"].isin(allowed_types)].copy()
     else:
         df_category_filtered = df_all_insts.copy()
+
+    if selected_corp_sector != "All Corporate Sectors" and not df_category_filtered.empty:
+        if allowed_types == ["company"]:
+            df_category_filtered = df_category_filtered[
+                df_category_filtered["corp_sector"] == selected_corp_sector
+            ].copy()
+        else:
+            # When viewing All Organizations + a specific corporate sector, filter corporates to that sector
+            df_category_filtered = df_category_filtered[
+                (df_category_filtered["type_raw"] != "company")
+                | (df_category_filtered["corp_sector"] == selected_corp_sector)
+            ].copy()
 
     total_in_category = len(df_category_filtered)
     total_all = len(df_all_insts)
@@ -2213,7 +2371,7 @@ with st.sidebar:
 
     with st.popover(popover_title, use_container_width=True):
         st.caption(
-            f"Showing **{total_in_category:,}** organizations in category (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
+            f"Showing **{total_in_category:,}** organizations in filter (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
         )
 
         col_f1, col_f2 = st.columns([3, 1])
@@ -2279,7 +2437,7 @@ with st.sidebar:
 
     col_meta1, col_meta2 = st.columns([2.2, 1])
     with col_meta1:
-        st.caption(f"📚 **{total_in_category:,}** in category ({total_all:,} total in India)")
+        st.caption(f"📚 **{total_in_category:,}** in filter ({total_all:,} total in India)")
     with col_meta2:
         if st.button("🔄 Refresh", help="Pull latest organizations from OpenAlex", use_container_width=True):
             fetch_all_active_indian_institutions.clear()
@@ -2327,7 +2485,7 @@ with st.sidebar:
 
 
 # -----------------------------------------------------------------------------
-# MAIN DASHBOARD HEADER & EMPTY-STATE PROMPT
+# MAIN DASHBOARD HEADER & NAVIGATION
 # -----------------------------------------------------------------------------
 st.markdown(
     '<div class="main-header">📊 Indian Institutional & Corporate Research Intelligence Portal</div>',
@@ -2340,60 +2498,200 @@ st.markdown(
 
 checked_ids = st.session_state["checked_inst_ids"]
 
+# Allow opening "🏢 Top 50 Corporates" even before selecting organizations in the sidebar
 if not checked_ids:
     st.info(
-        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, publishing venue/catalog fit, strategic R&D signals, and printable Executive Reports."
+        "👈 Tick 1 to 10 organizations in **Select Organizations (Max 10)** on the left—or browse the **Top 50 Indian Corporates by Industry Sector** directly below to add companies to your comparison."
     )
+    active_view = "🏢 Top 50 Corporates"
+else:
+    selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
+    id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
+
+    ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
+    selected_names = []
+    selected_ids = {}
+    short_axis_map = {}
+    type_map = {}
+    seen_short_names = set()
+
+    for iid in ordered_ids:
+        meta = id_to_meta[iid]
+        full_n = meta["name"]
+        if full_n in seen_short_names and meta["city"]:
+            full_n = f"{meta['name']} ({meta['city']})"
+        seen_short_names.add(full_n)
+        selected_names.append(full_n)
+        selected_ids[full_n] = iid
+        short_axis_map[full_n] = compact_axis_name(full_n)
+        type_map[full_n] = (
+            f"{meta['type_label']} ({meta['corp_sector'].split(' ', 1)[-1]})"
+            if meta["type_raw"] == "company"
+            else meta["type_label"]
+        )
+
+    top_ctrl1, top_ctrl2 = st.columns([1.05, 1.95])
+    with top_ctrl1:
+        if len(selected_names) > 1:
+            target_short = st.selectbox(
+                "🎯 Focus Organization (Venues & Strategic R&D):",
+                options=selected_names,
+                index=0,
+            )
+        else:
+            target_short = selected_names[0]
+
+    with top_ctrl2:
+        active_view = st.radio(
+            "🧭 Analytics View:",
+            options=[
+                "📈 Share & Trends",
+                "🔬 Subject Comparative",
+                "📚 Journals & Publishers",
+                "🏢 Top 50 Corporates",
+                "🎓 Top Researchers",
+                "📄 Sales Visit Report",
+                "🚀 Strategic R&D Focus",
+            ],
+            horizontal=True,
+        )
+
+
+# =============================================================================
+# STANDALONE VIEW: TOP 50 CORPORATES BY SECTOR (WORKS WITH OR WITHOUT SELECTION)
+# =============================================================================
+if active_view == "🏢 Top 50 Corporates":
+    st.subheader("🏢 Top 50 Indian Corporate R&D Organizations by Industry Sector")
+    st.caption(
+        "Search and rank India's highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance. Select any company to benchmark or generate a Strategic R&D Focus Report."
+    )
+
+    df_corps = df_all_insts[df_all_insts["type_raw"] == "company"].copy() if not df_all_insts.empty else pd.DataFrame()
+
+    if df_corps.empty:
+        st.warning("No corporate organizations loaded from OpenAlex.")
+        st.stop()
+
+    c_ctrl1, c_ctrl2, c_ctrl3 = st.columns([1.2, 1.0, 1.1])
+    with c_ctrl1:
+        corp_sector_choice = st.selectbox(
+            "🏭 Filter by Corporate Sector:",
+            options=list(CORPORATE_SECTORS.keys()),
+            index=list(CORPORATE_SECTORS.keys()).index(selected_corp_sector)
+            if selected_corp_sector in CORPORATE_SECTORS
+            else 0,
+        )
+    with c_ctrl2:
+        corp_rank_metric = st.selectbox(
+            "📊 Rank Top 50 By:",
+            options=[
+                "Total Publications (Highest First)",
+                "Total Citations (Highest First)",
+                "Institutional h-index (Highest First)",
+                "2-Yr Mean Citedness (Highest First)",
+            ],
+        )
+    with c_ctrl3:
+        corp_search_box = st.text_input(
+            "🔎 Search Corporate Name or City:",
+            placeholder="e.g. TCS, Biocon, Bengaluru, Mumbai...",
+        )
+
+    if corp_sector_choice != "All Corporate Sectors":
+        df_corps = df_corps[df_corps["corp_sector"] == corp_sector_choice].copy()
+
+    if corp_search_box.strip():
+        q = corp_search_box.strip()
+        mask = df_corps["name"].str.contains(q, case=False, na=False) | df_corps["city"].str.contains(q, case=False, na=False)
+        df_corps = df_corps[mask].copy()
+
+    sort_col_map = {
+        "Total Publications (Highest First)": "works_count",
+        "Total Citations (Highest First)": "cited_by_count",
+        "Institutional h-index (Highest First)": "h_index",
+        "2-Yr Mean Citedness (Highest First)": "cites_2yr",
+    }
+    sort_col = sort_col_map[corp_rank_metric]
+    df_top50_corps = df_corps.sort_values(by=sort_col, ascending=False).head(50).reset_index(drop=True)
+    df_top50_corps.insert(0, "Rank", range(1, len(df_top50_corps) + 1))
+
+    if not df_top50_corps.empty:
+        fig_c50 = px.bar(
+            df_top50_corps.head(15),
+            x=sort_col,
+            y="name",
+            orientation="h",
+            color="corp_sector",
+            text=sort_col,
+            color_discrete_sequence=CHART_COLORS,
+            labels={
+                "name": "",
+                "works_count": "Total Works",
+                "cited_by_count": "Total Citations",
+                "h_index": "h-index",
+                "cites_2yr": "2-Yr Mean Citedness",
+                "corp_sector": "Industry Sector",
+            },
+        )
+        fig_c50.update_traces(textposition="outside")
+        fig_c50.update_layout(
+            title=f"Top 15 Indian Corporates — {corp_sector_choice} ({corp_rank_metric})",
+            yaxis=dict(autorange="reversed", automargin=True),
+            height=450,
+            margin=dict(t=45, b=20, l=10, r=45),
+        )
+        st.plotly_chart(fig_c50, use_container_width=True, config=PLOTLY_CONFIG)
+
+        st.markdown(f"#### 📋 Top {len(df_top50_corps)} Indian Corporates ({corp_sector_choice})")
+        disp_c50 = df_top50_corps[
+            ["Rank", "name", "city", "corp_sector", "works_count", "cited_by_count", "h_index", "cites_2yr"]
+        ].rename(
+            columns={
+                "name": "Corporate R&D Organization",
+                "city": "City",
+                "corp_sector": "Primary R&D Sector",
+                "works_count": "Total Works",
+                "cited_by_count": "Total Citations",
+                "h_index": "h-index",
+                "cites_2yr": "2-Yr Impact",
+            }
+        )
+        st.dataframe(disp_c50, use_container_width=True, hide_index=True, height=460)
+
+        col_cbtn1, col_cbtn2 = st.columns([1.2, 1.8])
+        with col_cbtn1:
+            st.download_button(
+                label=f"⬇️ Download Top {len(disp_c50)} Corporates CSV",
+                data=disp_c50.to_csv(index=False).encode("utf-8"),
+                file_name="top_50_indian_corporates_by_sector.csv",
+                mime="text/csv",
+            )
+        with col_cbtn2:
+            corp_options = {
+                f"#{r['Rank']} {r['name']} ({r['city'] or 'India'})": r["id"]
+                for _, r in df_top50_corps.iterrows()
+            }
+            add_corp_label = st.selectbox(
+                "Quick-Add a Corporate to Active Analysis:",
+                options=["Select a company from the Top 50 list..."] + list(corp_options.keys()),
+                label_visibility="collapsed",
+            )
+            if add_corp_label != "Select a company from the Top 50 list...":
+                cid_to_add = corp_options[add_corp_label]
+                if cid_to_add not in st.session_state["checked_inst_ids"]:
+                    if len(st.session_state["checked_inst_ids"]) < MAX_SELECTED_INSTITUTES:
+                        st.session_state["checked_inst_ids"].append(cid_to_add)
+                        st.session_state[f"chk_{cid_to_add}"] = True
+                        st.rerun()
+                    else:
+                        st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} organizations already selected.")
+    else:
+        st.info("No corporates matched your sector and search filters.")
     st.stop()
 
-selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
-id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
-
-ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
-selected_names = []
-selected_ids = {}
-short_axis_map = {}
-type_map = {}
-seen_short_names = set()
-
-for iid in ordered_ids:
-    meta = id_to_meta[iid]
-    full_n = meta["name"]
-    if full_n in seen_short_names and meta["city"]:
-        full_n = f"{meta['name']} ({meta['city']})"
-    seen_short_names.add(full_n)
-    selected_names.append(full_n)
-    selected_ids[full_n] = iid
-    short_axis_map[full_n] = compact_axis_name(full_n)
-    type_map[full_n] = meta["type_label"]
-
-top_ctrl1, top_ctrl2 = st.columns([1.15, 1.85])
-with top_ctrl1:
-    if len(selected_names) > 1:
-        target_short = st.selectbox(
-            "🎯 Focus Organization (for Venues & Strategic R&D):",
-            options=selected_names,
-            index=0,
-        )
-    else:
-        target_short = selected_names[0]
-
-with top_ctrl2:
-    active_view = st.radio(
-        "🧭 Analytics View:",
-        options=[
-            "📈 Share & Trends",
-            "🔬 Subject Comparative",
-            "📚 Journals & Publishers",
-            "🎓 Top Researchers",
-            "📄 Sales Visit Report",
-            "🚀 Strategic R&D Focus",
-        ],
-        horizontal=True,
-    )
 
 # -----------------------------------------------------------------------------
-# PARALLEL CORE DATA FETCHING (FAST FOR UP TO 10 ORGANIZATIONS)
+# PARALLEL CORE DATA FETCHING (FOR ALL SELECTED ORGANIZATIONS)
 # -----------------------------------------------------------------------------
 def _fetch_core_bundle(clean_name: str, iid: str):
     details = fetch_institution_details(iid, current_api_key)
@@ -3362,7 +3660,6 @@ elif active_view == "📄 Sales Visit Report":
                         sf_frames.append(res_sf)
             df_rep_subfields = pd.concat(sf_frames, ignore_index=True) if sf_frames else pd.DataFrame()
 
-        # Fetch Publishers & Top Venues for Report
         effective_target = target_short if target_short in rep_selected_orgs else rep_selected_orgs[0]
 
         def _fetch_rep_vp(clean_name: str, iid: str):
@@ -3398,6 +3695,8 @@ elif active_view == "📄 Sales Visit Report":
             f"ROR Lineage: {'Included' if include_children else 'Parent Only'}",
             f"Domain Scope: {rep_field_scope if active_field_id else 'All Fields'}",
         ]
+        if selected_corp_sector != "All Corporate Sectors":
+            active_filters_list.append(f"Corp Sector: {selected_corp_sector}")
         if issn_filter_str:
             active_filters_list.append(f"Journal Filter: {len(issn_filter_str.split('|'))} Scopus/WoS ISSNs")
         if catalog_issn_set:
@@ -3436,35 +3735,60 @@ elif active_view == "📄 Sales Visit Report":
 
 
 # =============================================================================
-# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (100% OPENALEX)
+# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (WITH REFERENCES)
 # =============================================================================
 elif active_view == "🚀 Strategic R&D Focus":
     st.subheader(f"🚀 Strategic R&D Focus & Commercial Investment Signals: {target_short}")
     st.caption(
-        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), acknowledged grant funding agencies, and external corporate/academic co-development partners."
+        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), supporting DOI citations, acknowledged grant funding agencies, and external corporate/academic partners."
     )
 
-    rd_col1, rd_col2 = st.columns([1.1, 1.3])
+    rd_col1, rd_col2, rd_col3 = st.columns([1.05, 1.0, 1.05])
     with rd_col1:
         rd_org = st.selectbox(
             "Select Target Organization to Analyze:",
             options=selected_names,
             index=selected_names.index(target_short) if target_short in selected_names else 0,
         )
+
+    rd_inst_id = selected_ids[rd_org]
+
     with rd_col2:
+        df_rd_fields = fetch_subject_breakdown(
+            rd_inst_id,
+            year_range,
+            include_children,
+            level="primary_topic.field.id",
+            issn_filter_str=issn_filter_str,
+            api_key_str=current_api_key,
+        )
+        rd_field_opts = {"All Research Fields (Full Portfolio)": ""}
+        if not df_rd_fields.empty:
+            for _, fr in df_rd_fields.sort_values("Works", ascending=False).iterrows():
+                rd_field_opts[str(fr["Subject"])] = str(fr["Subject_ID"])
+
+        rd_field_choice = st.selectbox(
+            "Filter Niche Topics by Broad Field:",
+            options=list(rd_field_opts.keys()),
+            index=0,
+        )
+
+    with rd_col3:
         rd_prepared_by = st.text_input(
             "Prepared By (Report Header):",
             value="Strategic Research Intelligence & Product Advisory Team",
         )
 
-    rd_inst_id = selected_ids[rd_org]
-    with st.spinner(f"Analyzing niche topic acceleration, grant funders & R&D partners for {rd_org}..."):
+    rd_field_id = rd_field_opts[rd_field_choice]
+
+    with st.spinner(f"Analyzing niche topic acceleration, supporting references, grant funders & R&D partners for {rd_org}..."):
         rd_details = fetch_institution_details(rd_inst_id, current_api_key)
         rd_bundle = fetch_strategic_rd_intelligence(
             rd_inst_id,
             year_range,
             include_children,
             issn_filter_str=issn_filter_str,
+            field_id_filter=rd_field_id,
             api_key_str=current_api_key,
         )
         rd_report_html = build_strategic_rd_report_html(
@@ -3474,6 +3798,7 @@ elif active_view == "🚀 Strategic R&D Focus":
             intel_bundle=rd_bundle,
             year_range=year_range,
             include_children=include_children,
+            field_scope_label=rd_field_choice,
             prepared_by=rd_prepared_by.strip() or "Strategic Research Intelligence Team",
         )
 
