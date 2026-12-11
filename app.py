@@ -41,6 +41,58 @@ st.markdown(
         padding: 12px 16px;
         border-radius: 10px;
     }
+    .org-kpi-card {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-top: 4px solid #1D4ED8;
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+    }
+    .org-kpi-card.focus-card {
+        background: #EFF6FF;
+        border-color: #BFDBFE;
+        border-top: 4px solid #1E3A8A;
+    }
+    .org-kpi-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+    }
+    .org-kpi-title {
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: #0F172A;
+    }
+    .org-kpi-rank {
+        font-size: 0.75rem;
+        font-weight: 700;
+        background: #DBEAFE;
+        color: #1E40AF;
+        padding: 2px 8px;
+        border-radius: 999px;
+    }
+    .org-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 8px;
+    }
+    .org-kpi-item-lbl {
+        font-size: 0.70rem;
+        text-transform: uppercase;
+        color: #64748B;
+        font-weight: 600;
+    }
+    .org-kpi-item-val {
+        font-size: 1.05rem;
+        font-weight: 800;
+        color: #0F172A;
+    }
+    .org-kpi-item-sub {
+        font-size: 0.72rem;
+        color: #475569;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -216,6 +268,7 @@ def build_works_filter(
     year_range: tuple,
     include_children: bool,
     issn_filter_str: str = "",
+    field_id_filter: str = "",
 ) -> str:
     inst_key = (
         f"authorships.institutions.lineage:{inst_id}"
@@ -229,6 +282,8 @@ def build_works_filter(
     ]
     if issn_filter_str:
         filters.append(f"primary_location.source.issn:{issn_filter_str}")
+    if field_id_filter:
+        filters.append(f"primary_topic.field.id:{field_id_filter}")
     return ",".join(filters)
 
 
@@ -239,8 +294,9 @@ def fetch_yearly_output(
     include_children: bool,
     issn_filter_str: str = "",
     api_key_str: str = "",
+    field_id_filter: str = "",
 ) -> pd.DataFrame:
-    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str)
+    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
     data = oa_get(
         "/works",
         {
@@ -271,8 +327,9 @@ def fetch_oa_breakdown(
     include_children: bool,
     issn_filter_str: str = "",
     api_key_str: str = "",
+    field_id_filter: str = "",
 ) -> dict:
-    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str)
+    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
     data = oa_get(
         "/works",
         {
@@ -300,9 +357,7 @@ def fetch_subject_breakdown(
     issn_filter_str: str = "",
     api_key_str: str = "",
 ) -> pd.DataFrame:
-    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str)
-    if field_id_filter:
-        f_str += f",primary_topic.field.id:{field_id_filter}"
+    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
     data = oa_get(
         "/works",
         {
@@ -487,7 +542,7 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 
 
 # -----------------------------------------------------------------------------
-# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (CHARTS + SCORECARD ONLY)
+# COMPREHENSIVE EXECUTIVE SALES VISIT REPORT (ALL FILTERS + SUBJECT BIFURCATION)
 # -----------------------------------------------------------------------------
 def build_executive_visit_report_html(
     selected_names: list,
@@ -496,97 +551,139 @@ def build_executive_visit_report_html(
     df_all_years: pd.DataFrame,
     df_oa: pd.DataFrame,
     df_fields_all: pd.DataFrame,
+    df_subfields_all: pd.DataFrame,
+    drilldown_field_name: str,
     year_range: tuple,
     total_group_works: int,
+    active_filters_summary: list,
     prepared_by: str = "Institutional Outreach & Research Intelligence Team",
     visit_purpose: str = "Executive Research Benchmarking & Institutional Engagement Briefing",
 ) -> str:
-    """Builds an executive print-ready HTML/PDF briefing report with embedded Plotly charts and peer scorecard."""
+    """
+    Builds a comprehensive, print-ready HTML/PDF briefing dossier including:
+    - All selected organizations in header & KPI grid
+    - Active filter badges (Year Window, ROR Lineage, ISSN Filter, Field Filter)
+    - Cohort Share Donut, YoY Trajectory Line, Open Access Mix, Broad Field Chart & Subfield Drill-Down Chart
+    - Complete Peer Scorecard Table, Complete Subject-Wise Bifurcation Matrix, and Top Subfields Matrix
+    """
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
     num_orgs = len(selected_names)
 
-    target_row = df_summary[df_summary["Organization"] == target_org].iloc[0]
-    target_works = int(target_row["Period Works"])
-    target_oa_pct = float(target_row["OA Share (%)"])
-    target_h = int(target_row["h-index"])
-    target_2yr = float(target_row["2-Yr Mean Citedness"])
-    target_cat = str(target_row["Category"])
-    target_share = round((target_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+    ranked_summary = df_summary.reset_index(drop=True)
+    leader_row = ranked_summary.iloc[0]
+    leader_name = str(leader_row["Organization"])
+    leader_works = int(leader_row["Period Works"])
+    leader_share = round((leader_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
 
-    ranked_summary = df_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
-    target_rank = int(ranked_summary[ranked_summary["Organization"] == target_org].index[0]) + 1
+    highest_oa_row = ranked_summary.sort_values("OA Share (%)", ascending=False).iloc[0]
+    highest_h_row = ranked_summary.sort_values("h-index", ascending=False).iloc[0]
 
-    # Header Title & Badges: Show ALL selected organizations when > 1
+    # Header Title & Organization Pills
     if num_orgs == 1:
-        hero_title = esc(target_org)
-        hero_badges_html = f'<span class="org-pill focus-org">{esc(target_org)} ({esc(target_cat)})</span>'
+        hero_title = esc(selected_names[0])
+        hero_badges_html = f'<span class="org-pill focus-org">{esc(selected_names[0])} ({esc(str(leader_row["Category"]))})</span>'
     else:
         hero_title = f"Comparative Research Intelligence Briefing ({num_orgs} Organizations)"
         pills = []
-        for org_n in selected_names:
+        for idx, r in ranked_summary.iterrows():
+            org_n = str(r["Organization"])
             is_focus = org_n == target_org
             cls = "org-pill focus-org" if is_focus else "org-pill"
-            star = "★ Focus: " if is_focus else ""
-            pills.append(f'<span class="{cls}">{star}{esc(org_n)}</span>')
+            pills.append(f'<span class="{cls}">#{idx+1} {esc(org_n)}</span>')
         hero_badges_html = "".join(pills)
 
-    # Dynamic talking points
-    df_t_yr = df_all_years[df_all_years["Institute"] == target_org].sort_values("Year")
-    growth_insight = "Steady scholarly output maintained across the selected evaluation period."
-    if len(df_t_yr) >= 2:
-        first_yr = int(df_t_yr.iloc[0]["Year"])
-        first_cnt = int(df_t_yr.iloc[0]["Works"])
-        last_idx = -2 if (int(df_t_yr.iloc[-1]["Year"]) == datetime.now().year and len(df_t_yr) >= 3) else -1
-        last_yr = int(df_t_yr.iloc[last_idx]["Year"])
-        last_cnt = int(df_t_yr.iloc[last_idx]["Works"])
-        if first_cnt > 0 and last_yr > first_yr:
-            pct_chg = round(((last_cnt - first_cnt) / first_cnt) * 100, 1)
-            direction = "expanded" if pct_chg >= 0 else "shifted"
-            growth_insight = (
-                f"<strong>{esc(target_org)}</strong> annual output {direction} by <strong>{pct_chg:+.1f}%</strong> "
-                f"(from {first_cnt:,} works in {first_yr} to {last_cnt:,} works in {last_yr})."
-            )
-
-    df_target_fields = (
-        df_fields_all[df_fields_all["Institute"] == target_org].sort_values("Works", ascending=False)
-        if not df_fields_all.empty
-        else pd.DataFrame()
+    # Active Filter Pills
+    filter_badges_html = "".join(
+        [f'<span class="filter-pill">{esc(f_item)}</span>' for f_item in active_filters_summary]
     )
 
-    top_domain_insight = "Multi-disciplinary research portfolio across core science and engineering fields."
-    if not df_target_fields.empty and target_works > 0:
-        top_f = df_target_fields.iloc[0]
-        top_f_name = str(top_f["Subject"])
-        top_f_cnt = int(top_f["Works"])
-        top_f_share = round((top_f_cnt / target_works) * 100, 1)
-        second_f_txt = ""
-        if len(df_target_fields) > 1:
-            sec_f = df_target_fields.iloc[1]
-            second_f_txt = f", followed by <strong>{esc(str(sec_f['Subject']))}</strong> ({int(sec_f['Works']):,} works)"
+    # Individual KPI Cards for EVERY selected organization
+    all_org_cards_html = ""
+    for idx, r in ranked_summary.iterrows():
+        org_n = str(r["Organization"])
+        w_cnt = int(r["Period Works"])
+        all_w = int(r["All-Time Works"])
+        oa_cnt = int(r["Open Access Works"])
+        oa_pct = float(r["OA Share (%)"])
+        h_idx = int(r["h-index"])
+        cites_2yr = float(r["2-Yr Mean Citedness"])
+        share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+        is_focus = (org_n == target_org) and (num_orgs > 1)
+        card_cls = "kpi-org-box focus-box" if is_focus else "kpi-org-box"
+        focus_badge = '<span class="focus-tag">PRIMARY FOCUS</span>' if is_focus else ""
+
+        all_org_cards_html += f"""
+        <div class="{card_cls}">
+          <div class="kpi-org-head">
+            <div class="kpi-org-name">#{idx+1} {esc(org_n)} {focus_badge}</div>
+            <div class="kpi-org-cat">{esc(str(r['Category']))}</div>
+          </div>
+          <div class="kpi-4-mini">
+            <div class="mini-stat" style="border-top:3px solid #1D4ED8;">
+              <div class="mini-lbl">FILTERED OUTPUT</div>
+              <div class="mini-val">{w_cnt:,}</div>
+              <div class="mini-sub">All-time: {all_w:,}</div>
+            </div>
+            <div class="mini-stat" style="border-top:3px solid #0D9488;">
+              <div class="mini-lbl">COHORT SHARE</div>
+              <div class="mini-val">{share_p}%</div>
+              <div class="mini-sub">Rank #{idx+1} of {num_orgs}</div>
+            </div>
+            <div class="mini-stat" style="border-top:3px solid #16A34A;">
+              <div class="mini-lbl">OPEN ACCESS</div>
+              <div class="mini-val">{oa_pct}%</div>
+              <div class="mini-sub">{oa_cnt:,} OA works</div>
+            </div>
+            <div class="mini-stat" style="border-top:3px solid #D97706;">
+              <div class="mini-lbl">H-INDEX / IMPACT</div>
+              <div class="mini-val">{h_idx}</div>
+              <div class="mini-sub">{cites_2yr} cites/paper</div>
+            </div>
+          </div>
+        </div>
+        """
+
+    # Cohort-wide talking points
+    top_domain_insight = "Multi-disciplinary research output spanning core science, engineering, and applied domains."
+    if not df_fields_all.empty and total_group_works > 0:
+        cohort_fields = df_fields_all.groupby("Subject")["Works"].sum().sort_values(ascending=False)
+        top_f_name = str(cohort_fields.index[0])
+        top_f_cnt = int(cohort_fields.iloc[0])
+        top_f_share = round((top_f_cnt / total_group_works) * 100, 1)
+        sec_txt = ""
+        if len(cohort_fields) > 1:
+            sec_txt = f", followed by <strong>{esc(str(cohort_fields.index[1]))}</strong> ({int(cohort_fields.iloc[1]):,} works)"
         top_domain_insight = (
-            f"Primary research stronghold at {esc(target_org)} is <strong>{esc(top_f_name)}</strong> "
-            f"({top_f_cnt:,} publications, <strong>{top_f_share}%</strong> of output){second_f_txt}."
+            f"Across the selected cohort, <strong>{esc(top_f_name)}</strong> is the largest research domain "
+            f"({top_f_cnt:,} publications, <strong>{top_f_share}%</strong> of combined output){sec_txt}."
         )
 
-    oa_insight = (
-        f"<strong>{target_oa_pct}%</strong> of {esc(target_org)} publications are Open Access—indicating high global visibility "
-        "and strong faculty engagement with international publishing."
-        if target_oa_pct >= 35.0
-        else f"<strong>{target_oa_pct}%</strong> of {esc(target_org)} output is Open Access, while <strong>{round(100 - target_oa_pct, 1)}%</strong> "
-        "is published in subscription/hybrid journals where library access directly supports faculty output."
-    )
-
-    peer_insight = (
-        f"<strong>{esc(target_org)}</strong> ranks <strong>#{target_rank} of {num_orgs}</strong> selected organizations with "
-        f"<strong>{target_share}%</strong> share of the cohort's combined <strong>{total_group_works:,}</strong> publications."
-        if num_orgs > 1
-        else f"Generated <strong>{target_works:,}</strong> indexed publications during {year_range[0]}–{year_range[1]} "
-        f"with an institutional <em>h</em>-index of <strong>{target_h}</strong>."
-    )
+    if num_orgs > 1:
+        peer_insight = (
+            f"The {num_orgs} selected organizations produced <strong>{total_group_works:,}</strong> filtered works "
+            f"during {year_range[0]}–{year_range[1]}, led by <strong>{esc(leader_name)}</strong> "
+            f"({leader_works:,} works; <strong>{leader_share}%</strong> cohort share)."
+        )
+        impact_insight = (
+            f"<strong>{esc(str(highest_h_row['Organization']))}</strong> leads institutional citation depth with an "
+            f"<em>h</em>-index of <strong>{int(highest_h_row['h-index'])}</strong>, while "
+            f"<strong>{esc(str(highest_oa_row['Organization']))}</strong> achieves the highest Open Access adoption "
+            f"at <strong>{highest_oa_row['OA Share (%)']}%</strong>."
+        )
+    else:
+        peer_insight = (
+            f"<strong>{esc(leader_name)}</strong> generated <strong>{leader_works:,}</strong> indexed publications "
+            f"during {year_range[0]}–{year_range[1]} (all-time total: {int(leader_row['All-Time Works']):,} works)."
+        )
+        impact_insight = (
+            f"Institutional <em>h</em>-index stands at <strong>{int(leader_row['h-index'])}</strong> with "
+            f"<strong>{leader_row['2-Yr Mean Citedness']}</strong> citations per paper (2-yr mean) and "
+            f"<strong>{leader_row['OA Share (%)']}%</strong> Open Access share."
+        )
 
     # -------------------------------------------------------------------------
-    # BUILD EMBEDDED PLOTLY CHARTS
+    # EMBEDDED PLOTLY CHARTS (5 CHARTS COVERING ALL DIMENSIONS)
     # -------------------------------------------------------------------------
     fig_pie = px.pie(
         ranked_summary,
@@ -595,9 +692,7 @@ def build_executive_visit_report_html(
         hole=0.42,
         color_discrete_sequence=CHART_COLORS,
     )
-    pull_vals = [0.07 if org == target_org else 0.0 for org in ranked_summary["Organization"]]
     fig_pie.update_traces(
-        pull=pull_vals,
         textposition="inside",
         textinfo="percent",
         insidetextorientation="horizontal",
@@ -663,22 +758,23 @@ def build_executive_visit_report_html(
     )
     oa_json = fig_oa.to_json()
 
+    # Chart 4: Broad Subject Field Comparison
     if not df_fields_all.empty:
-        top8_subjects = (
+        top10_subjects = (
             df_fields_all.groupby("Subject")["Works"]
             .sum()
             .sort_values(ascending=False)
-            .head(8)
+            .head(10)
             .index.tolist()
         )
-        df_sub_chart = df_fields_all[df_fields_all["Subject"].isin(top8_subjects)]
+        df_sub_chart = df_fields_all[df_fields_all["Subject"].isin(top10_subjects)]
         fig_subj = px.bar(
             df_sub_chart,
             x="Works",
             y="Subject",
             color="ShortName",
             orientation="h",
-            barmode="group" if num_orgs <= 5 else "stack",
+            barmode="group" if num_orgs <= 4 else "stack",
             color_discrete_sequence=CHART_COLORS,
         )
         fig_subj.update_layout(
@@ -694,18 +790,50 @@ def build_executive_visit_report_html(
         fig_subj = px.bar(title="No subject data available")
     subj_json = fig_subj.to_json()
 
+    # Chart 5: Subfield Drill-Down Chart
+    if not df_subfields_all.empty:
+        top10_sf = (
+            df_subfields_all.groupby("Subject")["Works"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(10)
+            .index.tolist()
+        )
+        df_sf_chart = df_subfields_all[df_subfields_all["Subject"].isin(top10_sf)]
+        fig_sf = px.bar(
+            df_sf_chart,
+            x="Works",
+            y="Subject",
+            color="ShortName",
+            orientation="h",
+            barmode="group" if num_orgs <= 4 else "stack",
+            color_discrete_sequence=CHART_COLORS,
+        )
+        fig_sf.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10)),
+            xaxis_title="Publications",
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=75, l=10, r=15),
+            height=340,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
+    else:
+        fig_sf = px.bar(title="No subfield data available")
+    sf_json = fig_sf.to_json()
+
+    # -------------------------------------------------------------------------
+    # TABLE 1: PEER SCORECARD
+    # -------------------------------------------------------------------------
     scorecard_rows_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
-        is_target = org_n == target_org
-        tr_style = 'style="background:#EFF6FF;font-weight:600;"' if is_target else ""
         w_cnt = int(r["Period Works"])
         share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
-        star_tag = "★ " if is_target else ""
         scorecard_rows_html += f"""
-        <tr {tr_style}>
+        <tr>
             <td>{idx+1}</td>
-            <td>{star_tag}{esc(org_n)}</td>
+            <td><strong>{esc(org_n)}</strong></td>
             <td>{esc(str(r['Category']))}</td>
             <td style="text-align:right;">{w_cnt:,}</td>
             <td style="text-align:right;">{share_p}%</td>
@@ -715,11 +843,88 @@ def build_executive_visit_report_html(
         </tr>
         """
 
+    # -------------------------------------------------------------------------
+    # TABLE 2: COMPLETE SUBJECT-WISE BIFURCATION MATRIX
+    # -------------------------------------------------------------------------
+    ordered_short_cols = [str(r["ShortName"]) for _, r in ranked_summary.iterrows()]
+    subject_matrix_header_html = "".join(
+        [f'<th style="text-align:right;">{esc(sc)}</th>' for sc in ordered_short_cols]
+    )
+    subject_matrix_rows_html = ""
+    if not df_fields_all.empty:
+        piv_subj = (
+            df_fields_all.pivot_table(
+                index="Subject", columns="ShortName", values="Works", fill_value=0, aggfunc="sum"
+            )
+            .reset_index()
+        )
+        for sc in ordered_short_cols:
+            if sc not in piv_subj.columns:
+                piv_subj[sc] = 0
+        piv_subj["Cohort Total"] = piv_subj[ordered_short_cols].sum(axis=1)
+        piv_subj = piv_subj.sort_values("Cohort Total", ascending=False).reset_index(drop=True)
+
+        for idx, srow in piv_subj.iterrows():
+            tot_s = int(srow["Cohort Total"])
+            share_tot = round((tot_s / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+            cells_html = "".join(
+                [f'<td style="text-align:right;">{int(srow[sc]):,}</td>' for sc in ordered_short_cols]
+            )
+            subject_matrix_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(srow['Subject']))}</strong></td>
+                {cells_html}
+                <td style="text-align:right;font-weight:700;">{tot_s:,}</td>
+                <td style="text-align:right;">{share_tot}%</td>
+            </tr>
+            """
+    else:
+        colspan_cnt = len(ordered_short_cols) + 4
+        subject_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subject breakdown available for active filters.</td></tr>'
+
+    # -------------------------------------------------------------------------
+    # TABLE 3: TOP SUBFIELDS BIFURCATION MATRIX (FOR SELECTED DRILL-DOWN FIELD)
+    # -------------------------------------------------------------------------
+    subfield_matrix_rows_html = ""
+    if not df_subfields_all.empty:
+        piv_sf = (
+            df_subfields_all.pivot_table(
+                index="Subject", columns="ShortName", values="Works", fill_value=0, aggfunc="sum"
+            )
+            .reset_index()
+        )
+        for sc in ordered_short_cols:
+            if sc not in piv_sf.columns:
+                piv_sf[sc] = 0
+        piv_sf["Subfield Total"] = piv_sf[ordered_short_cols].sum(axis=1)
+        piv_sf = piv_sf.sort_values("Subfield Total", ascending=False).head(12).reset_index(drop=True)
+        sf_grand = max(int(piv_sf["Subfield Total"].sum()), 1)
+
+        for idx, sfrow in piv_sf.iterrows():
+            tot_sf = int(sfrow["Subfield Total"])
+            share_sf = round((tot_sf / sf_grand * 100), 1)
+            cells_html = "".join(
+                [f'<td style="text-align:right;">{int(sfrow[sc]):,}</td>' for sc in ordered_short_cols]
+            )
+            subfield_matrix_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(sfrow['Subject']))}</strong></td>
+                {cells_html}
+                <td style="text-align:right;font-weight:700;">{tot_sf:,}</td>
+                <td style="text-align:right;">{share_sf}%</td>
+            </tr>
+            """
+    else:
+        colspan_cnt = len(ordered_short_cols) + 4
+        subfield_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subfield breakdown available.</td></tr>'
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Executive Research Intelligence Briefing — {esc(target_org)}</title>
+<title>Executive Research Intelligence Briefing</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
   @page {{ size: A4; margin: 12mm; }}
@@ -733,7 +938,7 @@ def build_executive_visit_report_html(
     line-height: 1.42;
   }}
   .print-toolbar {{
-    max-width: 1020px;
+    max-width: 1080px;
     margin: 0 auto 14px auto;
     background: #0F172A;
     color: #F8FAFC;
@@ -755,7 +960,7 @@ def build_executive_visit_report_html(
   }}
   .print-btn:hover {{ background: #1D4ED8; }}
   .sheet {{
-    max-width: 1020px;
+    max-width: 1080px;
     margin: 0 auto;
     background: #FFFFFF;
     border-radius: 12px;
@@ -782,7 +987,7 @@ def build_executive_visit_report_html(
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
   }}
   .org-pill {{
     background: rgba(255,255,255,0.16);
@@ -799,6 +1004,20 @@ def build_executive_visit_report_html(
     border-color: #FACC15;
     font-weight: 700;
   }}
+  .filter-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }}
+  .filter-pill {{
+    background: rgba(15, 23, 42, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: #E0F2FE;
+    padding: 2px 9px;
+    border-radius: 5px;
+    font-size: 11px;
+  }}
   .hero-meta {{
     padding-top: 10px;
     border-top: 1px solid rgba(255,255,255,0.22);
@@ -808,34 +1027,78 @@ def build_executive_visit_report_html(
     color: #E0F2FE;
   }}
   .content {{ padding: 24px 32px; }}
-  .kpi-grid {{
+  .all-orgs-grid {{
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 12px;
-    margin-bottom: 20px;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+    margin-bottom: 22px;
   }}
-  .kpi-card {{
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-top: 4px solid #1D4ED8;
-    border-radius: 8px;
+  .kpi-org-box {{
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
     padding: 12px 14px;
+    break-inside: avoid;
   }}
-  .kpi-title {{
+  .kpi-org-box.focus-box {{
+    background: #F8FAFC;
+    border-color: #93C5FD;
+  }}
+  .kpi-org-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #E2E8F0;
+  }}
+  .kpi-org-name {{
+    font-size: 13px;
+    font-weight: 700;
+    color: #0F172A;
+  }}
+  .kpi-org-cat {{
     font-size: 10.5px;
     font-weight: 600;
+    color: #475569;
+    background: #E2E8F0;
+    padding: 2px 7px;
+    border-radius: 5px;
+  }}
+  .focus-tag {{
+    background: #DBEAFE;
+    color: #1E40AF;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-left: 4px;
+  }}
+  .kpi-4-mini {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }}
+  .mini-stat {{
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    padding: 7px 8px;
+  }}
+  .mini-lbl {{
+    font-size: 9px;
+    font-weight: 700;
     color: #64748B;
     text-transform: uppercase;
-    letter-spacing: 0.4px;
   }}
-  .kpi-val {{
-    font-size: 22px;
+  .mini-val {{
+    font-size: 16px;
     font-weight: 800;
     color: #0F172A;
-    margin: 3px 0;
+    margin: 2px 0;
   }}
-  .kpi-sub {{
-    font-size: 11.5px;
+  .mini-sub {{
+    font-size: 10px;
     color: #475569;
   }}
   .talking-box {{
@@ -880,25 +1143,25 @@ def build_executive_visit_report_html(
   h2.sec-head {{
     font-size: 15.5px;
     color: #1E3A8A;
-    margin: 20px 0 10px 0;
+    margin: 22px 0 10px 0;
     border-bottom: 2px solid #E2E8F0;
     padding-bottom: 5px;
   }}
   table {{
     width: 100%;
     border-collapse: collapse;
-    font-size: 11.5px;
+    font-size: 11px;
     margin-bottom: 18px;
   }}
   th {{
     background: #1E3A8A;
     color: #FFFFFF;
     text-align: left;
-    padding: 7px 9px;
+    padding: 7px 8px;
     font-weight: 600;
   }}
   td {{
-    padding: 6px 9px;
+    padding: 6px 8px;
     border-bottom: 1px solid #E2E8F0;
     vertical-align: top;
   }}
@@ -917,20 +1180,22 @@ def build_executive_visit_report_html(
     .print-toolbar {{ display: none !important; }}
     .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
     .chart-card {{ break-inside: avoid; }}
+    .page-break {{ page-break-before: always; }}
   }}
 </style>
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Executive Research Intelligence Briefing</strong> — Interactive charts & print-ready PDF layout</span>
+    <span><strong>Executive Research Intelligence Briefing</strong> — Interactive charts, subject bifurcation & print-ready PDF layout</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
   <div class="sheet">
     <div class="hero">
       <h1>{hero_title}</h1>
-      <p class="hero-sub">{esc(visit_purpose)} • Evaluation Window: <strong>{year_range[0]}–{year_range[1]}</strong></p>
+      <p class="hero-sub">{esc(visit_purpose)} • Evaluation Window: <strong>{year_range[0]}–{year_range[1]}</strong> • Combined Output: <strong>{total_group_works:,}</strong> works</p>
       <div class="org-pills">{hero_badges_html}</div>
+      <div class="filter-bar">{filter_badges_html}</div>
       <div class="hero-meta">
         <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
         <span>Date: <strong>{today_str}</strong> • Source: OpenAlex ROR-Linked Index</span>
@@ -938,36 +1203,17 @@ def build_executive_visit_report_html(
     </div>
 
     <div class="content">
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-title">{esc(compact_axis_name(target_org, 22))} Output</div>
-          <div class="kpi-val">{target_works:,}</div>
-          <div class="kpi-sub">All-time: {int(target_row['All-Time Works']):,} works</div>
-        </div>
-        <div class="kpi-card" style="border-top-color:#0D9488;">
-          <div class="kpi-title">Cohort Output Share</div>
-          <div class="kpi-val">{target_share}%</div>
-          <div class="kpi-sub">Rank #{target_rank} of {num_orgs} selected</div>
-        </div>
-        <div class="kpi-card" style="border-top-color:#16A34A;">
-          <div class="kpi-title">Open Access Rate</div>
-          <div class="kpi-val">{target_oa_pct}%</div>
-          <div class="kpi-sub">{int(target_row['Open Access Works']):,} OA publications</div>
-        </div>
-        <div class="kpi-card" style="border-top-color:#D97706;">
-          <div class="kpi-title">Institutional h-index</div>
-          <div class="kpi-val">{target_h}</div>
-          <div class="kpi-sub">{target_2yr} cites/paper (2-yr mean)</div>
-        </div>
+      <h2 class="sec-head" style="margin-top:0;">🏛️ Institutional KPI Snapshot (All {num_orgs} Selected Organizations)</h2>
+      <div class="all-orgs-grid">
+        {all_org_cards_html}
       </div>
 
       <div class="talking-box">
-        <h3>💡 Executive Insights & Campus / Client Visit Talking Points</h3>
+        <h3>💡 Executive Insights & Cohort Benchmarking Highlights</h3>
         <ul>
           <li>{peer_insight}</li>
-          <li>{growth_insight}</li>
+          <li>{impact_insight}</li>
           <li>{top_domain_insight}</li>
-          <li>{oa_insight}</li>
         </ul>
       </div>
 
@@ -985,7 +1231,7 @@ def build_executive_visit_report_html(
           <div id="chart_oa" style="width:100%;height:320px;"></div>
         </div>
         <div class="chart-card">
-          <h3>🔬 Top Research Fields Comparison</h3>
+          <h3>🔬 Broad Subject Field Comparison (Top 10)</h3>
           <div id="chart_subj" style="width:100%;height:320px;"></div>
         </div>
       </div>
@@ -994,7 +1240,7 @@ def build_executive_visit_report_html(
       <table>
         <thead>
           <tr>
-            <th style="width:40px;">#</th>
+            <th style="width:36px;">#</th>
             <th>Organization</th>
             <th>Sector</th>
             <th style="text-align:right;">Works</th>
@@ -1009,9 +1255,47 @@ def build_executive_visit_report_html(
         </tbody>
       </table>
 
+      <div class="page-break"></div>
+      <h2 class="sec-head">📚 Complete Subject-Wise Bifurcation Matrix (All Broad Research Fields)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px;">#</th>
+            <th>Academic / R&D Field</th>
+            {subject_matrix_header_html}
+            <th style="text-align:right;">Cohort Total</th>
+            <th style="text-align:right;">Field Share</th>
+          </tr>
+        </thead>
+        <tbody>
+          {subject_matrix_rows_html}
+        </tbody>
+      </table>
+
+      <h2 class="sec-head">🔎 Subfield Drill-Down Bifurcation: {esc(drilldown_field_name)}</h2>
+      <div class="chart-card" style="margin-bottom:18px;">
+        <h3>📊 Top 10 Subfields in {esc(drilldown_field_name)} Across Selected Organizations</h3>
+        <div id="chart_sf" style="width:100%;height:340px;"></div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px;">#</th>
+            <th>Subfield ({esc(drilldown_field_name)})</th>
+            {subject_matrix_header_html}
+            <th style="text-align:right;">Subfield Total</th>
+            <th style="text-align:right;">Share</th>
+          </tr>
+        </thead>
+        <tbody>
+          {subfield_matrix_rows_html}
+        </tbody>
+      </table>
+
       <div class="footer-note">
-        <span>Data powered by OpenAlex (ROR-verified institutional roll-up).</span>
-        <span>Generated on {today_str} for executive institutional engagement.</span>
+        <span>Data powered by OpenAlex (ROR-verified institutional roll-up). Individual researcher records omitted per executive report configuration.</span>
+        <span>Generated on {today_str}.</span>
       </div>
     </div>
   </div>
@@ -1022,11 +1306,13 @@ def build_executive_visit_report_html(
   const lineSpec = {line_json};
   const oaSpec = {oa_json};
   const subjSpec = {subj_json};
+  const sfSpec = {sf_json};
 
   Plotly.newPlot('chart_pie', pieSpec.data, pieSpec.layout, cfg);
   Plotly.newPlot('chart_line', lineSpec.data, lineSpec.layout, cfg);
   Plotly.newPlot('chart_oa', oaSpec.data, oaSpec.layout, cfg);
   Plotly.newPlot('chart_subj', subjSpec.data, subjSpec.layout, cfg);
+  Plotly.newPlot('chart_sf', sfSpec.data, sfSpec.layout, cfg);
 </script>
 </body>
 </html>"""
@@ -1118,11 +1404,9 @@ with st.sidebar:
 
         checked_set = set(st.session_state["checked_inst_ids"])
 
-        # Show currently selected items at the top with quick uncheck
         if checked_set and not df_all_insts.empty:
             st.markdown("**Selected Organizations:**")
             checked_df = df_all_insts[df_all_insts["id"].isin(checked_set)]
-            # Preserve selection order
             id_to_row = checked_df.set_index("id").to_dict(orient="index")
             for iid in st.session_state["checked_inst_ids"]:
                 if iid in id_to_row:
@@ -1136,7 +1420,6 @@ with st.sidebar:
                     )
             st.divider()
 
-        # Filter remaining A-Z list
         if quick_filter.strip():
             mask = df_category_filtered["label"].str.contains(quick_filter.strip(), case=False, na=False)
             view_df = df_category_filtered[mask]
@@ -1145,7 +1428,6 @@ with st.sidebar:
 
         unchecked_df = view_df[~view_df["id"].isin(checked_set)]
 
-        # Cap rendered DOM checkboxes to 250 at a time for instant responsiveness; typing narrows immediately
         max_render = 250
         render_df = unchecked_df.head(max_render)
 
@@ -1252,7 +1534,7 @@ top_ctrl1, top_ctrl2 = st.columns([1.3, 1.7])
 with top_ctrl1:
     if len(selected_names) > 1:
         target_short = st.selectbox(
-            "🎯 Highlighted Focus Organization (for Report & KPIs):",
+            "🎯 Highlighted Focus Organization (for Subject Pie & Highlight):",
             options=selected_names,
             index=0,
         )
@@ -1339,44 +1621,66 @@ df_all_years = pd.concat(yearly_frames, ignore_index=True) if yearly_frames else
 df_oa = pd.DataFrame(oa_rows)
 
 total_group_works = int(df_summary["Period Works"].sum())
-target_row = df_summary[df_summary["Organization"] == target_short].iloc[0]
-target_works = int(target_row["Period Works"])
-target_share_pct = round((target_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
-peer_only = df_summary[df_summary["Organization"] != target_short]
-peer_avg_works = int(peer_only["Period Works"].mean()) if not peer_only.empty else target_works
-delta_vs_peer = (
-    round(((target_works - peer_avg_works) / peer_avg_works * 100), 1)
-    if peer_avg_works > 0
-    else 0.0
-)
+ranked_live = df_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
 
 # -----------------------------------------------------------------------------
-# TOP EXECUTIVE KPI STRIP
+# ALL SELECTED ORGANIZATIONS KPI CARDS STRIP (SHOWS EVERY SELECTED INSTITUTE)
 # -----------------------------------------------------------------------------
-k1, k2, k3, k4 = st.columns(4)
-k1.metric(
-    label=f"📄 {short_axis_map[target_short]} ({year_range[0]}–{year_range[1]})",
-    value=f"{target_works:,}",
-    delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else f"{target_row['Category']} Sector",
+st.markdown(
+    f"##### 📊 Key Performance Metrics Across All **{len(selected_names)}** Selected Organization(s) "
+    f"*(Combined Output: **{total_group_works:,}** works | {year_range[0]}–{year_range[1]})*"
 )
-k2.metric(
-    label=f"🥧 Share Across {len(selected_names)} Org(s)",
-    value=f"{target_share_pct}%",
-    delta=f"Out of {total_group_works:,} total papers",
-    delta_color="off",
-)
-k3.metric(
-    label="🔓 Open Access Share",
-    value=f"{target_row['OA Share (%)']}%",
-    delta=f"{int(target_row['Open Access Works']):,} OA works",
-    delta_color="normal",
-)
-k4.metric(
-    label="🏆 Organizational h-index / 2-Yr Impact",
-    value=f"{target_row['h-index']}",
-    delta=f"{target_row['2-Yr Mean Citedness']} cites/paper (2-yr)",
-    delta_color="off",
-)
+
+cols_per_row = 2 if len(ranked_live) > 1 else 1
+for start_i in range(0, len(ranked_live), cols_per_row):
+    row_cols = st.columns(cols_per_row)
+    for offset in range(cols_per_row):
+        idx = start_i + offset
+        if idx >= len(ranked_live):
+            break
+        r = ranked_live.iloc[idx]
+        org_n = str(r["Organization"])
+        w_cnt = int(r["Period Works"])
+        all_w = int(r["All-Time Works"])
+        oa_cnt = int(r["Open Access Works"])
+        oa_pct = float(r["OA Share (%)"])
+        h_idx = int(r["h-index"])
+        cites_2yr = float(r["2-Yr Mean Citedness"])
+        share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+        is_focus = (org_n == target_short) and (len(ranked_live) > 1)
+        card_class = "org-kpi-card focus-card" if is_focus else "org-kpi-card"
+
+        card_html = f"""
+        <div class="{card_class}">
+            <div class="org-kpi-header">
+                <span class="org-kpi-title">{html.escape(org_n)}</span>
+                <span class="org-kpi-rank">Rank #{idx+1} of {len(ranked_live)} • {html.escape(str(r['Category']))}</span>
+            </div>
+            <div class="org-kpi-grid">
+                <div>
+                    <div class="org-kpi-item-lbl">Output ({year_range[0]}–{year_range[1]})</div>
+                    <div class="org-kpi-item-val">{w_cnt:,}</div>
+                    <div class="org-kpi-item-sub">All-time: {all_w:,}</div>
+                </div>
+                <div>
+                    <div class="org-kpi-item-lbl">Cohort Share</div>
+                    <div class="org-kpi-item-val">{share_p}%</div>
+                    <div class="org-kpi-item-sub">of {total_group_works:,} total</div>
+                </div>
+                <div>
+                    <div class="org-kpi-item-lbl">Open Access</div>
+                    <div class="org-kpi-item-val">{oa_pct}%</div>
+                    <div class="org-kpi-item-sub">{oa_cnt:,} OA works</div>
+                </div>
+                <div>
+                    <div class="org-kpi-item-lbl">h-index / Impact</div>
+                    <div class="org-kpi-item-val">{h_idx}</div>
+                    <div class="org-kpi-item-sub">{cites_2yr} cites/paper</div>
+                </div>
+            </div>
+        </div>
+        """
+        row_cols[offset].markdown(card_html, unsafe_allow_html=True)
 
 st.divider()
 
@@ -1896,12 +2200,12 @@ elif active_view == "🎓 Top Researchers Directory":
 
 
 # =============================================================================
-# VIEW 4: EXECUTIVE SALES VISIT BRIEFING REPORT (CHARTS + SCORECARD ONLY)
+# VIEW 4: COMPREHENSIVE EXECUTIVE SALES VISIT BRIEFING REPORT
 # =============================================================================
 elif active_view == "📄 Sales Visit Briefing Report":
-    st.subheader("📄 Executive Campus / Client Visit Briefing Dossier")
+    st.subheader("📄 Comprehensive Executive Visit Briefing Dossier")
     st.caption(
-        "Includes all selected organizations in the header, 4 embedded interactive/printable charts (Cohort Share Donut, YoY Trend Line, Open Access Mix, and Top Research Fields), executive talking points, and the comparative peer scorecard."
+        "Combines all active filters, multi-organization KPI snapshots, 5 interactive/printable charts, complete subject-wise bifurcation, subfield drill-down, and peer scorecard—without individual researcher names."
     )
 
     rep_col1, rep_col2 = st.columns(2)
@@ -1931,7 +2235,7 @@ elif active_view == "📄 Sales Visit Briefing Report":
             df_sub["ShortName"] = short_axis_map[clean_name]
         return df_sub
 
-    with st.spinner("Compiling multi-organization charts & executive briefing..."):
+    with st.spinner("Loading subject bifurcation & multi-filter options for briefing report..."):
         rep_subject_frames = []
         with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
             futures = [pool.submit(_fetch_field_for_rep, cn, iid) for cn, iid in selected_ids.items()]
@@ -1939,24 +2243,225 @@ elif active_view == "📄 Sales Visit Briefing Report":
                 res_df = fut.result()
                 if not res_df.empty:
                     rep_subject_frames.append(res_df)
-        df_rep_fields_all = pd.concat(rep_subject_frames, ignore_index=True) if rep_subject_frames else pd.DataFrame()
+        df_rep_fields_raw = pd.concat(rep_subject_frames, ignore_index=True) if rep_subject_frames else pd.DataFrame()
+
+    # Build available field dictionary for multi-filter controls
+    available_field_map = {}
+    if not df_rep_fields_raw.empty:
+        top_fields_sorted = (
+            df_rep_fields_raw.groupby(["Subject", "Subject_ID"])["Works"]
+            .sum()
+            .reset_index()
+            .sort_values("Works", ascending=False)
+        )
+        for _, frow in top_fields_sorted.iterrows():
+            available_field_map[str(frow["Subject"])] = str(frow["Subject_ID"])
+
+    # Multi-Filter Bar inside Sales Report View
+    with st.expander("🎛️ Multi-Filter Controls for This Report (Orgs, Research Fields, Subfield Drill-Down & Sort)", expanded=True):
+        mf1, mf2 = st.columns([1.2, 1.0])
+        with mf1:
+            rep_selected_orgs = st.multiselect(
+                "Organizations Included in Report:",
+                options=selected_names,
+                default=selected_names,
+            )
+        with mf2:
+            rep_sort_by = st.selectbox(
+                "Sort Organizations & Scorecard By:",
+                options=[
+                    "Filtered Works (Highest First)",
+                    "Open Access Share % (Highest First)",
+                    "Institutional h-index (Highest First)",
+                    "Alphabetical (A–Z)",
+                ],
+            )
+
+        mf3, mf4 = st.columns([1.2, 1.0])
+        with mf3:
+            rep_field_scope = st.selectbox(
+                "Restrict Report Metrics to Specific Research Field:",
+                options=["All Research Fields (Full Institutional Portfolio)"] + list(available_field_map.keys()),
+                index=0,
+                help="Select a specific research field to recalculate output, YoY trends, OA %, and subfield breakdown exclusively for that field.",
+            )
+        with mf4:
+            default_drill_idx = 0
+            if rep_field_scope != "All Research Fields (Full Institutional Portfolio)" and rep_field_scope in available_field_map:
+                default_drill_idx = list(available_field_map.keys()).index(rep_field_scope)
+            rep_drill_field = st.selectbox(
+                "Subfield Drill-Down Subject:",
+                options=list(available_field_map.keys()) if available_field_map else ["All Fields"],
+                index=default_drill_idx,
+            )
+
+    if not rep_selected_orgs:
+        st.warning("Please keep at least one organization selected in the report filter above.")
+        st.stop()
+
+    active_field_id = (
+        available_field_map.get(rep_field_scope, "")
+        if rep_field_scope != "All Research Fields (Full Institutional Portfolio)"
+        else ""
+    )
+
+    # Re-query filtered YoY and OA metrics if a specific Research Field filter is active
+    with st.spinner("Generating multi-filter charts, subject-wise bifurcation & executive report..."):
+        if active_field_id:
+            def _fetch_filtered_bundle(clean_name: str, iid: str):
+                details = fetch_institution_details(iid, current_api_key)
+                df_yr = fetch_yearly_output(
+                    iid, year_range, include_children, issn_filter_str, current_api_key, field_id_filter=active_field_id
+                )
+                oa_dict = fetch_oa_breakdown(
+                    iid, year_range, include_children, issn_filter_str, current_api_key, field_id_filter=active_field_id
+                )
+                return clean_name, iid, details, df_yr, oa_dict
+
+            filt_results = {}
+            with ThreadPoolExecutor(max_workers=min(10, len(rep_selected_orgs))) as pool:
+                futures = [
+                    pool.submit(_fetch_filtered_bundle, cn, selected_ids[cn])
+                    for cn in rep_selected_orgs
+                ]
+                for fut in as_completed(futures):
+                    cn, iid, details, df_yr, oa_dict = fut.result()
+                    filt_results[cn] = (iid, details, df_yr, oa_dict)
+
+            rep_yr_frames = []
+            rep_oa_rows = []
+            rep_sum_rows = []
+            for cn in rep_selected_orgs:
+                iid, details, df_yr, oa_dict = filt_results[cn]
+                p_works = int(df_yr["Works"].sum()) if not df_yr.empty else 0
+                oa_c = oa_dict["Open Access"]
+                oa_p = round((oa_c / p_works * 100), 1) if p_works > 0 else 0.0
+                stats = details.get("summary_stats") or {}
+                if not df_yr.empty:
+                    df_yr = df_yr.copy()
+                    df_yr["Institute"] = cn
+                    df_yr["ShortName"] = short_axis_map[cn]
+                    rep_yr_frames.append(df_yr)
+                rep_oa_rows.append(
+                    {
+                        "Institute": cn,
+                        "ShortName": short_axis_map[cn],
+                        "Open Access": oa_c,
+                        "Closed / Toll Access": oa_dict["Closed / Toll Access"],
+                    }
+                )
+                rep_sum_rows.append(
+                    {
+                        "Organization": cn,
+                        "Category": type_map[cn],
+                        "ShortName": short_axis_map[cn],
+                        "OpenAlex ID": iid,
+                        "Period Works": p_works,
+                        "Open Access Works": oa_c,
+                        "OA Share (%)": oa_p,
+                        "All-Time Works": int(details.get("works_count") or 0),
+                        "All-Time Citations": int(details.get("cited_by_count") or 0),
+                        "h-index": int(stats.get("h_index") or 0),
+                        "2-Yr Mean Citedness": round(float(stats.get("2yr_mean_citedness") or 0.0), 2),
+                    }
+                )
+            df_rep_summary = pd.DataFrame(rep_sum_rows)
+            df_rep_years = pd.concat(rep_yr_frames, ignore_index=True) if rep_yr_frames else pd.DataFrame()
+            df_rep_oa = pd.DataFrame(rep_oa_rows)
+            df_rep_fields = (
+                df_rep_fields_raw[
+                    (df_rep_fields_raw["Institute"].isin(rep_selected_orgs))
+                    & (df_rep_fields_raw["Subject"] == rep_field_scope)
+                ].copy()
+                if not df_rep_fields_raw.empty
+                else pd.DataFrame()
+            )
+        else:
+            df_rep_summary = df_summary[df_summary["Organization"].isin(rep_selected_orgs)].copy()
+            df_rep_years = (
+                df_all_years[df_all_years["Institute"].isin(rep_selected_orgs)].copy()
+                if not df_all_years.empty
+                else pd.DataFrame()
+            )
+            df_rep_oa = df_oa[df_oa["Institute"].isin(rep_selected_orgs)].copy()
+            df_rep_fields = (
+                df_rep_fields_raw[df_rep_fields_raw["Institute"].isin(rep_selected_orgs)].copy()
+                if not df_rep_fields_raw.empty
+                else pd.DataFrame()
+            )
+
+        # Apply chosen sort order
+        if rep_sort_by.startswith("Filtered Works"):
+            df_rep_summary = df_rep_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
+        elif rep_sort_by.startswith("Open Access"):
+            df_rep_summary = df_rep_summary.sort_values("OA Share (%)", ascending=False).reset_index(drop=True)
+        elif rep_sort_by.startswith("Institutional h-index"):
+            df_rep_summary = df_rep_summary.sort_values("h-index", ascending=False).reset_index(drop=True)
+        else:
+            df_rep_summary = df_rep_summary.sort_values("Organization", ascending=True).reset_index(drop=True)
+
+        rep_total_works = int(df_rep_summary["Period Works"].sum())
+
+        # Fetch Subfield Drill-Down across rep_selected_orgs
+        drill_fid = available_field_map.get(rep_drill_field, "")
+        df_rep_subfields = pd.DataFrame()
+        if drill_fid:
+            def _fetch_rep_sf(clean_name: str, iid: str):
+                df_sf = fetch_subject_breakdown(
+                    iid,
+                    year_range,
+                    include_children,
+                    level="primary_topic.subfield.id",
+                    field_id_filter=drill_fid,
+                    issn_filter_str=issn_filter_str,
+                    api_key_str=current_api_key,
+                )
+                if not df_sf.empty:
+                    df_sf = df_sf.copy()
+                    df_sf["Institute"] = clean_name
+                    df_sf["ShortName"] = short_axis_map[clean_name]
+                return df_sf
+
+            sf_frames = []
+            with ThreadPoolExecutor(max_workers=min(10, len(rep_selected_orgs))) as pool:
+                futures = [pool.submit(_fetch_rep_sf, cn, selected_ids[cn]) for cn in rep_selected_orgs]
+                for fut in as_completed(futures):
+                    res_sf = fut.result()
+                    if not res_sf.empty:
+                        sf_frames.append(res_sf)
+            df_rep_subfields = pd.concat(sf_frames, ignore_index=True) if sf_frames else pd.DataFrame()
+
+        # Build human-readable summary of all active filters
+        active_filters_list = [
+            f"Sector Filter: {selected_category_label.split('(')[0].strip()}",
+            f"Years: {year_range[0]}–{year_range[1]}",
+            f"ROR Lineage: {'Included' if include_children else 'Parent Only'}",
+            f"Domain Scope: {rep_field_scope if active_field_id else 'All Fields'}",
+        ]
+        if issn_filter_str:
+            active_filters_list.append(f"Journal Filter: {len(issn_filter_str.split('|'))} Scopus/WoS ISSNs")
+
+        effective_target = target_short if target_short in rep_selected_orgs else rep_selected_orgs[0]
 
         report_html_str = build_executive_visit_report_html(
-            selected_names=selected_names,
-            target_org=target_short,
-            df_summary=df_summary,
-            df_all_years=df_all_years,
-            df_oa=df_oa,
-            df_fields_all=df_rep_fields_all,
+            selected_names=rep_selected_orgs,
+            target_org=effective_target,
+            df_summary=df_rep_summary,
+            df_all_years=df_rep_years,
+            df_oa=df_rep_oa,
+            df_fields_all=df_rep_fields,
+            df_subfields_all=df_rep_subfields,
+            drilldown_field_name=rep_drill_field,
             year_range=year_range,
-            total_group_works=total_group_works,
+            total_group_works=rep_total_works,
+            active_filters_summary=active_filters_list,
             prepared_by=prepared_by_input.strip() or "Research Intelligence Team",
             visit_purpose=visit_purpose_input.strip() or "Executive Research Benchmarking Briefing",
         )
 
-    safe_slug = re.sub(r"[^A-Za-z0-9]+", "_", target_short).strip("_")[:40]
+    safe_slug = re.sub(r"[^A-Za-z0-9]+", "_", effective_target).strip("_")[:40]
     st.download_button(
-        label=f"📥 Download Complete Executive Visit Report ({len(selected_names)} Org(s) — Print / PDF Ready)",
+        label=f"📥 Download Complete Executive Briefing Report ({len(rep_selected_orgs)} Org(s) — Print / PDF Ready)",
         data=report_html_str.encode("utf-8"),
         file_name=f"Executive_Research_Briefing_{safe_slug}.html",
         mime="text/html",
@@ -1964,4 +2469,4 @@ elif active_view == "📄 Sales Visit Briefing Report":
     )
 
     st.markdown("#### 👁️ Live Interactive Report Preview")
-    st.components.v1.html(report_html_str, height=840, scrolling=True)
+    st.components.v1.html(report_html_str, height=960, scrolling=True)
