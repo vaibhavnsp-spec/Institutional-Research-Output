@@ -758,7 +758,7 @@ def build_executive_visit_report_html(
     )
     oa_json = fig_oa.to_json()
 
-    # Chart 4: Broad Subject Field Comparison
+    # Chart 4: Broad Subject Field Comparison (Full Subject Labels Visible)
     if not df_fields_all.empty:
         top10_subjects = (
             df_fields_all.groupby("Subject")["Works"]
@@ -778,11 +778,11 @@ def build_executive_visit_report_html(
             color_discrete_sequence=CHART_COLORS,
         )
         fig_subj.update_layout(
-            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10)),
-            xaxis_title="Publications",
-            legend=dict(title="", orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5, font=dict(size=9.5)),
-            margin=dict(t=15, b=75, l=10, r=15),
-            height=320,
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10.5), automargin=True),
+            xaxis=dict(title=dict(text="Publications", standoff=10)),
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.28, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=95, l=210, r=15),
+            height=390,
             paper_bgcolor="white",
             plot_bgcolor="#F8FAFC",
         )
@@ -790,7 +790,7 @@ def build_executive_visit_report_html(
         fig_subj = px.bar(title="No subject data available")
     subj_json = fig_subj.to_json()
 
-    # Chart 5: Subfield Drill-Down Chart
+    # Chart 5: Subfield Drill-Down Chart (Full Subfield Labels Visible)
     if not df_subfields_all.empty:
         top10_sf = (
             df_subfields_all.groupby("Subject")["Works"]
@@ -810,11 +810,11 @@ def build_executive_visit_report_html(
             color_discrete_sequence=CHART_COLORS,
         )
         fig_sf.update_layout(
-            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10)),
-            xaxis_title="Publications",
-            legend=dict(title="", orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, font=dict(size=9.5)),
-            margin=dict(t=15, b=75, l=10, r=15),
-            height=340,
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10.5), automargin=True),
+            xaxis=dict(title=dict(text="Publications", standoff=10)),
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.25, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=95, l=240, r=20),
+            height=410,
             paper_bgcolor="white",
             plot_bgcolor="#F8FAFC",
         )
@@ -1179,6 +1179,7 @@ def build_executive_visit_report_html(
     body {{ background: #FFFFFF; padding: 0; }}
     .print-toolbar {{ display: none !important; }}
     .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
+    .chart-grid {{ grid-template-columns: 1fr !important; }}
     .chart-card {{ break-inside: avoid; }}
     .page-break {{ page-break-before: always; }}
   }}
@@ -1232,7 +1233,7 @@ def build_executive_visit_report_html(
         </div>
         <div class="chart-card">
           <h3>🔬 Broad Subject Field Comparison (Top 10)</h3>
-          <div id="chart_subj" style="width:100%;height:320px;"></div>
+          <div id="chart_subj" style="width:100%;height:390px;"></div>
         </div>
       </div>
 
@@ -1275,7 +1276,7 @@ def build_executive_visit_report_html(
       <h2 class="sec-head">🔎 Subfield Drill-Down Bifurcation: {esc(drilldown_field_name)}</h2>
       <div class="chart-card" style="margin-bottom:18px;">
         <h3>📊 Top 10 Subfields in {esc(drilldown_field_name)} Across Selected Organizations</h3>
-        <div id="chart_sf" style="width:100%;height:340px;"></div>
+        <div id="chart_sf" style="width:100%;height:410px;"></div>
       </div>
 
       <table>
@@ -1313,6 +1314,13 @@ def build_executive_visit_report_html(
   Plotly.newPlot('chart_oa', oaSpec.data, oaSpec.layout, cfg);
   Plotly.newPlot('chart_subj', subjSpec.data, subjSpec.layout, cfg);
   Plotly.newPlot('chart_sf', sfSpec.data, sfSpec.layout, cfg);
+
+  window.addEventListener('beforeprint', () => {{
+    ['chart_pie', 'chart_line', 'chart_oa', 'chart_subj', 'chart_sf'].forEach(id => {{
+      const el = document.getElementById(id);
+      if (el) Plotly.Plots.resize(el);
+    }});
+  }});
 </script>
 </body>
 </html>"""
@@ -2245,7 +2253,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
                     rep_subject_frames.append(res_df)
         df_rep_fields_raw = pd.concat(rep_subject_frames, ignore_index=True) if rep_subject_frames else pd.DataFrame()
 
-    # Build available field dictionary for multi-filter controls
     available_field_map = {}
     if not df_rep_fields_raw.empty:
         top_fields_sorted = (
@@ -2257,7 +2264,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
         for _, frow in top_fields_sorted.iterrows():
             available_field_map[str(frow["Subject"])] = str(frow["Subject_ID"])
 
-    # Multi-Filter Bar inside Sales Report View
     with st.expander("🎛️ Multi-Filter Controls for This Report (Orgs, Research Fields, Subfield Drill-Down & Sort)", expanded=True):
         mf1, mf2 = st.columns([1.2, 1.0])
         with mf1:
@@ -2305,7 +2311,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
         else ""
     )
 
-    # Re-query filtered YoY and OA metrics if a specific Research Field filter is active
     with st.spinner("Generating multi-filter charts, subject-wise bifurcation & executive report..."):
         if active_field_id:
             def _fetch_filtered_bundle(clean_name: str, iid: str):
@@ -2390,7 +2395,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
                 else pd.DataFrame()
             )
 
-        # Apply chosen sort order
         if rep_sort_by.startswith("Filtered Works"):
             df_rep_summary = df_rep_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
         elif rep_sort_by.startswith("Open Access"):
@@ -2402,7 +2406,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
 
         rep_total_works = int(df_rep_summary["Period Works"].sum())
 
-        # Fetch Subfield Drill-Down across rep_selected_orgs
         drill_fid = available_field_map.get(rep_drill_field, "")
         df_rep_subfields = pd.DataFrame()
         if drill_fid:
@@ -2431,7 +2434,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
                         sf_frames.append(res_sf)
             df_rep_subfields = pd.concat(sf_frames, ignore_index=True) if sf_frames else pd.DataFrame()
 
-        # Build human-readable summary of all active filters
         active_filters_list = [
             f"Sector Filter: {selected_category_label.split('(')[0].strip()}",
             f"Years: {year_range[0]}–{year_range[1]}",
