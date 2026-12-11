@@ -1,7 +1,9 @@
 import os
 import re
+import html
 import time
 import math
+from datetime import datetime
 from urllib.parse import quote_plus
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
@@ -485,6 +487,517 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 
 
 # -----------------------------------------------------------------------------
+# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (PRINT-READY HTML / PDF)
+# -----------------------------------------------------------------------------
+def build_executive_visit_report_html(
+    target_org: str,
+    df_summary: pd.DataFrame,
+    df_all_years: pd.DataFrame,
+    df_target_fields: pd.DataFrame,
+    df_top15_authors: pd.DataFrame,
+    year_range: tuple,
+    total_group_works: int,
+    prepared_by: str = "Institutional Outreach & Research Intelligence Team",
+    visit_purpose: str = "Executive Research Benchmarking & Academic Engagement Briefing",
+) -> str:
+    """Builds a self-contained, executive print-ready HTML/PDF briefing report for campus visits."""
+    esc = html.escape
+    today_str = datetime.now().strftime("%d %B %Y")
+
+    target_row = df_summary[df_summary["Organization"] == target_org].iloc[0]
+    target_works = int(target_row["Period Works"])
+    target_oa_pct = float(target_row["OA Share (%)"])
+    target_h = int(target_row["h-index"])
+    target_2yr = float(target_row["2-Yr Mean Citedness"])
+    target_cat = str(target_row["Category"])
+    target_share = round((target_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+
+    ranked_summary = df_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
+    target_rank = int(ranked_summary[ranked_summary["Organization"] == target_org].index[0]) + 1
+    num_peers = len(ranked_summary)
+
+    # Calculate growth trajectory for target org (excluding incomplete current year if needed)
+    df_t_yr = df_all_years[df_all_years["Institute"] == target_org].sort_values("Year")
+    growth_insight = "Steady scholarly output maintained across the selected evaluation period."
+    if len(df_t_yr) >= 2:
+        first_yr = int(df_t_yr.iloc[0]["Year"])
+        first_cnt = int(df_t_yr.iloc[0]["Works"])
+        # Use penultimate year if latest year is current year (partial)
+        last_idx = -2 if (int(df_t_yr.iloc[-1]["Year"]) == datetime.now().year and len(df_t_yr) >= 3) else -1
+        last_yr = int(df_t_yr.iloc[last_idx]["Year"])
+        last_cnt = int(df_t_yr.iloc[last_idx]["Works"])
+        if first_cnt > 0 and last_yr > first_yr:
+            pct_chg = round(((last_cnt - first_cnt) / first_cnt) * 100, 1)
+            direction = "expanded" if pct_chg >= 0 else "shifted"
+            growth_insight = (
+                f"Annual research output {direction} by <strong>{pct_chg:+.1f}%</strong> "
+                f"(from {first_cnt:,} works in {first_yr} to {last_cnt:,} works in {last_yr})."
+            )
+
+    top_domain_insight = "Multi-disciplinary research portfolio across core science and engineering fields."
+    if not df_target_fields.empty and target_works > 0:
+        top_f = df_target_fields.iloc[0]
+        top_f_name = str(top_f["Subject"])
+        top_f_cnt = int(top_f["Works"])
+        top_f_share = round((top_f_cnt / target_works) * 100, 1)
+        second_f_txt = ""
+        if len(df_target_fields) > 1:
+            sec_f = df_target_fields.iloc[1]
+            second_f_txt = f", followed by <strong>{esc(str(sec_f['Subject']))}</strong> ({int(sec_f['Works']):,} works)"
+        top_domain_insight = (
+            f"Primary research stronghold is <strong>{esc(top_f_name)}</strong> "
+            f"({top_f_cnt:,} publications, accounting for <strong>{top_f_share}%</strong> of total output){second_f_txt}."
+        )
+
+    oa_insight = (
+        f"<strong>{target_oa_pct}%</strong> of recent publications are Open Access—demonstrating strong global visibility "
+        "and high researcher engagement with high-impact international journals."
+        if target_oa_pct >= 35.0
+        else f"<strong>{target_oa_pct}%</strong> of recent output is Open Access, leaving <strong>{round(100 - target_oa_pct, 1)}%</strong> "
+        "published in subscription/hybrid venues where institutional library access directly drives faculty productivity."
+    )
+
+    peer_insight = (
+        f"Ranks <strong>#{target_rank} of {num_peers}</strong> selected peer organizations with "
+        f"<strong>{target_share}%</strong> share of the cohort's combined {total_group_works:,} publications."
+        if num_peers > 1
+        else f"Generated <strong>{target_works:,}</strong> indexed publications during {year_range[0]}–{year_range[1]} "
+        f"with an institutional <em>h</em>-index of <strong>{target_h}</strong>."
+    )
+
+    # Build clean SVG horizontal bar chart for Peer Comparison
+    max_peer_works = max(int(ranked_summary["Period Works"].max()), 1)
+    peer_bars_html = ""
+    for idx, r in ranked_summary.iterrows():
+        org_n = str(r["Organization"])
+        w_cnt = int(r["Period Works"])
+        share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+        bar_w = max(int((w_cnt / max_peer_works) * 100), 2)
+        is_target = org_n == target_org
+        row_bg = "#EFF6FF" if is_target else "#FFFFFF"
+        bar_color = "#1D4ED8" if is_target else "#94A3B8"
+        badge = '<span class="focus-pill">FOCUS</span>' if is_target else ""
+        peer_bars_html += f"""
+        <div class="bar-row" style="background:{row_bg};">
+            <div class="bar-label"><strong>#{idx+1}</strong> {esc(org_n)} {badge}</div>
+            <div class="bar-track">
+                <div class="bar-fill" style="width:{bar_w}%; background:{bar_color};"></div>
+            </div>
+            <div class="bar-val"><strong>{w_cnt:,}</strong> <span>({share_p}%)</span></div>
+        </div>
+        """
+
+    # Build clean SVG bar chart for Top 8 Subjects
+    subj_bars_html = ""
+    if not df_target_fields.empty:
+        top8_subj = df_target_fields.head(8)
+        max_sub_w = max(int(top8_subj["Works"].max()), 1)
+        for _, sr in top8_subj.iterrows():
+            s_name = str(sr["Subject"])
+            s_cnt = int(sr["Works"])
+            s_pct = round((s_cnt / target_works * 100), 1) if target_works > 0 else 0.0
+            s_bar_w = max(int((s_cnt / max_sub_w) * 100), 2)
+            subj_bars_html += f"""
+            <div class="bar-row">
+                <div class="bar-label">{esc(s_name)}</div>
+                <div class="bar-track">
+                    <div class="bar-fill" style="width:{s_bar_w}%; background:#0D9488;"></div>
+                </div>
+                <div class="bar-val"><strong>{s_cnt:,}</strong> <span>({s_pct}%)</span></div>
+            </div>
+            """
+    else:
+        subj_bars_html = "<p style='color:#64748B;'>No subject breakdown available for selected filters.</p>"
+
+    # Build Top 15 Key Researchers table rows
+    author_rows_html = ""
+    if not df_top15_authors.empty:
+        for _, ar in df_top15_authors.head(15).iterrows():
+            email_val = str(ar.get("Email (from Publications)", "—"))
+            email_cell = (
+                f'<a href="mailto:{esc(email_val)}" style="color:#1D4ED8;text-decoration:none;">{esc(email_val)}</a>'
+                if "@" in email_val
+                else "—"
+            )
+            author_rows_html += f"""
+            <tr>
+                <td style="text-align:center;">{int(ar['Rank'])}</td>
+                <td><strong>{esc(str(ar['Author Name']))}</strong></td>
+                <td>{email_cell}</td>
+                <td style="text-align:center;"><strong>{int(ar['h-index'])}</strong></td>
+                <td style="text-align:right;">{int(ar['Total Citations']):,}</td>
+                <td style="text-align:right;">{int(ar['Total Works']):,}</td>
+                <td>{esc(str(ar['Top Research Topics']))}</td>
+            </tr>
+            """
+    else:
+        author_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No author records available.</td></tr>'
+
+    # Scorecard table rows
+    scorecard_rows_html = ""
+    for idx, r in ranked_summary.iterrows():
+        org_n = str(r["Organization"])
+        is_target = org_n == target_org
+        tr_style = 'style="background:#EFF6FF;font-weight:600;"' if is_target else ""
+        w_cnt = int(r["Period Works"])
+        share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+        scorecard_rows_html += f"""
+        <tr {tr_style}>
+            <td>{esc(org_n)}</td>
+            <td>{esc(str(r['Category']))}</td>
+            <td style="text-align:right;">{w_cnt:,}</td>
+            <td style="text-align:right;">{share_p}%</td>
+            <td style="text-align:right;">{r['OA Share (%)']}%</td>
+            <td style="text-align:center;">{int(r['h-index'])}</td>
+            <td style="text-align:right;">{r['2-Yr Mean Citedness']}</td>
+        </tr>
+        """
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Executive Research Intelligence Briefing — {esc(target_org)}</title>
+<style>
+  @page {{ size: A4; margin: 14mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1E293B;
+    background: #F1F5F9;
+    margin: 0;
+    padding: 20px;
+    line-height: 1.45;
+  }}
+  .print-toolbar {{
+    max-width: 960px;
+    margin: 0 auto 14px auto;
+    background: #0F172A;
+    color: #F8FAFC;
+    padding: 12px 20px;
+    border-radius: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .print-btn {{
+    background: #2563EB;
+    color: #FFFFFF;
+    border: none;
+    padding: 9px 18px;
+    border-radius: 7px;
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+  }}
+  .print-btn:hover {{ background: #1D4ED8; }}
+  .sheet {{
+    max-width: 960px;
+    margin: 0 auto;
+    background: #FFFFFF;
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+    overflow: hidden;
+  }}
+  .hero {{
+    background: linear-gradient(135deg, #1E3A8A 0%, #1D4ED8 65%, #0284C7 100%);
+    color: #FFFFFF;
+    padding: 28px 34px;
+  }}
+  .hero-tag {{
+    display: inline-block;
+    background: rgba(255,255,255,0.18);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }}
+  .hero h1 {{
+    margin: 0 0 6px 0;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+  }}
+  .hero-sub {{
+    margin: 0;
+    font-size: 14px;
+    color: #DBEAFE;
+  }}
+  .hero-meta {{
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255,255,255,0.22);
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #E0F2FE;
+  }}
+  .content {{ padding: 26px 34px; }}
+  .kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    margin-bottom: 24px;
+  }}
+  .kpi-card {{
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-top: 4px solid #1D4ED8;
+    border-radius: 8px;
+    padding: 14px 16px;
+  }}
+  .kpi-title {{
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748B;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }}
+  .kpi-val {{
+    font-size: 24px;
+    font-weight: 800;
+    color: #0F172A;
+    margin: 4px 0;
+  }}
+  .kpi-sub {{
+    font-size: 12px;
+    color: #475569;
+  }}
+  .talking-box {{
+    background: #F0FDF4;
+    border: 1px solid #BBF7D0;
+    border-left: 5px solid #16A34A;
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-bottom: 24px;
+  }}
+  .talking-box h3 {{
+    margin: 0 0 10px 0;
+    font-size: 15px;
+    color: #14532D;
+  }}
+  .talking-box ul {{
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13.5px;
+    color: #1E293B;
+  }}
+  .talking-box li {{ margin-bottom: 6px; }}
+  .two-col {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+    margin-bottom: 24px;
+  }}
+  .panel {{
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 16px 18px;
+    background: #FFFFFF;
+  }}
+  .panel h3 {{
+    margin: 0 0 12px 0;
+    font-size: 14.5px;
+    color: #1E3A8A;
+    border-bottom: 1px solid #E2E8F0;
+    padding-bottom: 8px;
+  }}
+  .bar-row {{
+    display: grid;
+    grid-template-columns: 44% 36% 20%;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    border-radius: 5px;
+    font-size: 12px;
+    margin-bottom: 4px;
+  }}
+  .bar-label {{
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .bar-track {{
+    background: #E2E8F0;
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+  }}
+  .bar-fill {{
+    height: 100%;
+    border-radius: 999px;
+  }}
+  .bar-val {{
+    text-align: right;
+    font-size: 11.5px;
+    color: #334155;
+  }}
+  .bar-val span {{ color: #64748B; }}
+  .focus-pill {{
+    background: #DBEAFE;
+    color: #1E40AF;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    margin-left: 4px;
+  }}
+  h2.sec-head {{
+    font-size: 16px;
+    color: #1E3A8A;
+    margin: 22px 0 10px 0;
+    border-bottom: 2px solid #E2E8F0;
+    padding-bottom: 6px;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-bottom: 20px;
+  }}
+  th {{
+    background: #1E3A8A;
+    color: #FFFFFF;
+    text-align: left;
+    padding: 8px 10px;
+    font-weight: 600;
+  }}
+  td {{
+    padding: 7px 10px;
+    border-bottom: 1px solid #E2E8F0;
+    vertical-align: top;
+  }}
+  tr:nth-child(even) {{ background: #F8FAFC; }}
+  .footer-note {{
+    font-size: 11px;
+    color: #64748B;
+    border-top: 1px solid #E2E8F0;
+    padding-top: 12px;
+    margin-top: 14px;
+    display: flex;
+    justify-content: space-between;
+  }}
+  @media print {{
+    body {{ background: #FFFFFF; padding: 0; }}
+    .print-toolbar {{ display: none !important; }}
+    .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
+    .page-break {{ page-break-before: always; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <span><strong>Executive Sales Visit Dossier</strong> — Ready to print or save as a clean PDF</span>
+    <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
+  </div>
+
+  <div class="sheet">
+    <div class="hero">
+      <div class="hero-tag">{esc(target_cat)} Sector • Executive Research Briefing</div>
+      <h1>{esc(target_org)}</h1>
+      <p class="hero-sub">{esc(visit_purpose)} ({year_range[0]}–{year_range[1]})</p>
+      <div class="hero-meta">
+        <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
+        <span>Date: <strong>{today_str}</strong> • Source: OpenAlex ROR-Linked Index</span>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-title">Research Output ({year_range[0]}–{year_range[1]})</div>
+          <div class="kpi-val">{target_works:,}</div>
+          <div class="kpi-sub">All-time: {int(target_row['All-Time Works']):,} works</div>
+        </div>
+        <div class="kpi-card" style="border-top-color:#0D9488;">
+          <div class="kpi-title">Peer Cohort Share</div>
+          <div class="kpi-val">{target_share}%</div>
+          <div class="kpi-sub">Rank #{target_rank} of {num_peers} selected</div>
+        </div>
+        <div class="kpi-card" style="border-top-color:#16A34A;">
+          <div class="kpi-title">Open Access Rate</div>
+          <div class="kpi-val">{target_oa_pct}%</div>
+          <div class="kpi-sub">{int(target_row['Open Access Works']):,} OA publications</div>
+        </div>
+        <div class="kpi-card" style="border-top-color:#D97706;">
+          <div class="kpi-title">Institutional h-index</div>
+          <div class="kpi-val">{target_h}</div>
+          <div class="kpi-sub">{target_2yr} cites/paper (2-yr mean)</div>
+        </div>
+      </div>
+
+      <div class="talking-box">
+        <h3>💡 Key Value Insights & Executive Discussion Points</h3>
+        <ul>
+          <li>{peer_insight}</li>
+          <li>{growth_insight}</li>
+          <li>{top_domain_insight}</li>
+          <li>{oa_insight}</li>
+        </ul>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <h3>📊 Peer Cohort Benchmarking ({year_range[0]}–{year_range[1]})</h3>
+          {peer_bars_html}
+        </div>
+        <div class="panel">
+          <h3>🔬 Top Research Strengths ({esc(target_org)})</h3>
+          {subj_bars_html}
+        </div>
+      </div>
+
+      <h2 class="sec-head">📋 Complete Peer Scorecard Comparison</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Organization</th>
+            <th>Sector</th>
+            <th style="text-align:right;">Works ({year_range[0]}–{year_range[1]})</th>
+            <th style="text-align:right;">Cohort Share</th>
+            <th style="text-align:right;">OA %</th>
+            <th style="text-align:center;">h-index</th>
+            <th style="text-align:right;">2-Yr Impact</th>
+          </tr>
+        </thead>
+        <tbody>
+          {scorecard_rows_html}
+        </tbody>
+      </table>
+
+      <div class="page-break"></div>
+      <h2 class="sec-head">🎓 Top 15 High-Impact Researchers & Key Stakeholders ({esc(target_org)})</h2>
+      <table>
+        <thead>
+          <tr>
+            <th style="text-align:center;width:45px;">Rank</th>
+            <th>Researcher Name</th>
+            <th>Corresponding Email</th>
+            <th style="text-align:center;width:65px;">h-index</th>
+            <th style="text-align:right;width:85px;">Citations</th>
+            <th style="text-align:right;width:70px;">Works</th>
+            <th>Primary Research Domains</th>
+          </tr>
+        </thead>
+        <tbody>
+          {author_rows_html}
+        </tbody>
+      </table>
+
+      <div class="footer-note">
+        <span>Data powered by OpenAlex (ROR-verified institutional roll-up).</span>
+        <span>Generated on {today_str} for executive institutional engagement.</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+# -----------------------------------------------------------------------------
 # SESSION STATE FOR CHECKBOX SELECTION (MAX 10)
 # -----------------------------------------------------------------------------
 if "checked_inst_ids" not in st.session_state:
@@ -663,7 +1176,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, and Top Researchers."
+        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, Top Researchers, and printable Executive Visit Reports."
     )
     st.stop()
 
@@ -688,11 +1201,11 @@ for iid in ordered_ids:
     short_axis_map[full_n] = compact_axis_name(full_n)
     type_map[full_n] = meta["type_label"]
 
-top_ctrl1, top_ctrl2 = st.columns([1.4, 1.6])
+top_ctrl1, top_ctrl2 = st.columns([1.3, 1.7])
 with top_ctrl1:
     if len(selected_names) > 1:
         target_short = st.selectbox(
-            "🎯 Highlighted Focus Organization (for Share % & Peer Comparison):",
+            "🎯 Highlighted Focus Organization (for Report & KPIs):",
             options=selected_names,
             index=0,
         )
@@ -706,6 +1219,7 @@ with top_ctrl2:
             "📈 Executive Share & Trends",
             "🔬 Subject-Wise Comparative",
             "🎓 Top Researchers Directory",
+            "📄 Sales Visit Briefing Report",
         ],
         horizontal=True,
     )
@@ -1219,7 +1733,7 @@ elif active_view == "🎓 Top Researchers Directory":
         author_limit = st.selectbox(
             "Number of Researchers:",
             options=[50, 100, 200, 500],
-            index=1,  # Default: Top 100
+            index=1,
         )
 
     with a_col4:
@@ -1244,7 +1758,7 @@ elif active_view == "🎓 Top Researchers Directory":
     scan_emails_now = st.checkbox(
         "📧 Extract corresponding-author emails from recent publications",
         value=(author_limit <= 100),
-        help="Automatically enabled for Top 50 & 100. For Top 200–500, check this box if you want to scan publication metadata for emails (takes ~15–25 seconds).",
+        help="Automatically enabled for Top 50 & 100. For Top 200–500, check this box if you want to scan publication metadata for emails.",
     )
 
     author_inst_id = selected_ids[author_inst_clean]
@@ -1332,3 +1846,70 @@ elif active_view == "🎓 Top Researchers Directory":
         )
     else:
         st.info("No authors found for this organization and subject combination.")
+
+
+# =============================================================================
+# VIEW 4: EXECUTIVE SALES VISIT BRIEFING REPORT (PRINTABLE / PDF DOSSIER)
+# =============================================================================
+elif active_view == "📄 Sales Visit Briefing Report":
+    st.subheader(f"📄 Executive Campus / Client Visit Briefing: {target_short}")
+    st.caption(
+        "Generates a formatted, visual 2-page executive dossier with peer benchmarking bars, subject strengths, auto-generated talking points, and Top-15 key researchers with emails. Open the downloaded file in any browser and click **Print / Save as PDF**."
+    )
+
+    rep_col1, rep_col2 = st.columns(2)
+    with rep_col1:
+        prepared_by_input = st.text_input(
+            "Prepared By (Your Name / Team / Organization):",
+            value="Institutional Outreach & Research Intelligence Team",
+        )
+    with rep_col2:
+        visit_purpose_input = st.text_input(
+            "Meeting / Visit Subtitle:",
+            value="Executive Research Benchmarking & Institutional Engagement Briefing",
+        )
+
+    with st.spinner(f"Compiling executive briefing & top researcher contacts for {target_short}..."):
+        df_target_subjects = fetch_subject_breakdown(
+            selected_ids[target_short],
+            year_range,
+            include_children,
+            level="primary_topic.field.id",
+            issn_filter_str=issn_filter_str,
+            api_key_str=current_api_key,
+        )
+        if not df_target_subjects.empty:
+            df_target_subjects = df_target_subjects.sort_values("Works", ascending=False).reset_index(drop=True)
+
+        df_top15_brief = fetch_top_authors(
+            selected_ids[target_short],
+            inst_display_name=target_short,
+            sort_metric="summary_stats.h_index:desc",
+            limit=15,
+            extract_emails=True,
+            api_key_str=current_api_key,
+        )
+
+        report_html_str = build_executive_visit_report_html(
+            target_org=target_short,
+            df_summary=df_summary,
+            df_all_years=df_all_years,
+            df_target_fields=df_target_subjects,
+            df_top15_authors=df_top15_brief,
+            year_range=year_range,
+            total_group_works=total_group_works,
+            prepared_by=prepared_by_input.strip() or "Research Intelligence Team",
+            visit_purpose=visit_purpose_input.strip() or "Executive Research Benchmarking Briefing",
+        )
+
+    safe_slug = re.sub(r"[^A-Za-z0-9]+", "_", target_short).strip("_")[:45]
+    st.download_button(
+        label=f"📥 Download Executive Visit Report — {target_short} (Print / PDF Ready)",
+        data=report_html_str.encode("utf-8"),
+        file_name=f"Executive_Visit_Briefing_{safe_slug}.html",
+        mime="text/html",
+        type="primary",
+    )
+
+    st.markdown("#### 👁️ Live Report Preview")
+    st.components.v1.html(report_html_str, height=780, scrolling=True)
