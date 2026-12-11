@@ -380,6 +380,239 @@ def fetch_subject_breakdown(
     return pd.DataFrame(rows)
 
 
+# -----------------------------------------------------------------------------
+# PUBLISHING VENUES (JOURNALS / BOOK SERIES) & PUBLISHERS HELPERS
+# -----------------------------------------------------------------------------
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_source_metadata_batch(source_short_ids: tuple, api_key_str: str = "") -> dict:
+    """Enrich top source IDs with ISSN, venue type (journal/conference/book series), and publisher name."""
+    if not source_short_ids:
+        return {}
+    ids_pipe = "|".join(source_short_ids[:50])
+    data = oa_get(
+        "/sources",
+        {
+            "filter": f"ids.openalex:{ids_pipe}",
+            "per_page": 50,
+            "select": "id,display_name,issn_l,issn,type,host_organization_name,is_oa",
+        },
+        api_key_override=api_key_str,
+    )
+    meta_map = {}
+    for item in data.get("results", []):
+        sid = (item.get("id") or "").replace("https://openalex.org/", "")
+        if not sid:
+            continue
+        issns = item.get("issn") or []
+        issn_l = item.get("issn_l") or (issns[0] if issns else "")
+        meta_map[sid] = {
+            "issn_l": issn_l,
+            "all_issns": [x.upper() for x in issns],
+            "source_type": (item.get("type") or "journal").replace("-", " ").title(),
+            "publisher": item.get("host_organization_name") or "Independent / Other",
+            "is_oa": bool(item.get("is_oa")),
+        }
+    return meta_map
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_top_venues_and_publishers(
+    inst_id: str,
+    year_range: tuple,
+    include_children: bool,
+    issn_filter_str: str = "",
+    field_id_filter: str = "",
+    api_key_str: str = "",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Fetch Top 25 Publishing Venues (Journals/Book Series) and Top 15 Publishers for an organization."""
+    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
+
+    src_data = oa_get(
+        "/works",
+        {
+            "filter": f_str,
+            "group_by": "primary_location.source.id",
+            "per_page": 30,
+        },
+        api_key_override=api_key_str,
+    )
+    pub_data = oa_get(
+        "/works",
+        {
+            "filter": f_str,
+            "group_by": "primary_location.source.host_organization",
+            "per_page": 20,
+        },
+        api_key_override=api_key_str,
+    )
+
+    raw_sources = []
+    for g in src_data.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            sid = g["key"].replace("https://openalex.org/", "")
+            raw_sources.append(
+                {
+                    "Source_ID": sid,
+                    "Venue": g["key_display_name"],
+                    "Works": int(g["count"]),
+                }
+            )
+    raw_sources = raw_sources[:25]
+    source_meta = fetch_source_metadata_batch(
+        tuple(r["Source_ID"] for r in raw_sources),
+        api_key_str=api_key_str,
+    )
+
+    venue_rows = []
+    for r in raw_sources:
+        m = source_meta.get(r["Source_ID"], {})
+        venue_rows.append(
+            {
+                "Source_ID": r["Source_ID"],
+                "Journal / Book Series": r["Venue"],
+                "ISSN": m.get("issn_l") or "—",
+                "All_ISSNs": m.get("all_issns") or [],
+                "Venue Type": m.get("source_type") or "Journal",
+                "Publisher": m.get("publisher") or "—",
+                "Works": r["Works"],
+            }
+        )
+
+    pub_rows = []
+    for g in pub_data.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            pub_rows.append(
+                {
+                    "Publisher": g["key_display_name"],
+                    "Works": int(g["count"]),
+                }
+            )
+
+    return pd.DataFrame(venue_rows), pd.DataFrame(pub_rows[:15])
+
+
+# -----------------------------------------------------------------------------
+# STRATEGIC R&D FOCUS & COMMERCIAL BETS HELPERS (100% OPENALEX)
+# -----------------------------------------------------------------------------
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_strategic_rd_intelligence(
+    inst_id: str,
+    year_range: tuple,
+    include_children: bool,
+    issn_filter_str: str = "",
+    api_key_str: str = "",
+) -> dict:
+    """
+    Extracts 3 commercial & strategic R&D signals from OpenAlex:
+    1. Granular Topic Velocity (comparing earlier half vs recent half across 4,516 topics)
+    2. Active Grant Funders & Funding Money Trails (group_by=funders.id)
+    3. External R&D Co-Authorship Partners (group_by=authorships.institutions.id)
+    """
+    start_yr, end_yr = year_range
+    span = end_yr - start_yr
+    if span >= 3:
+        split_yr = start_yr + (span // 2)
+        early_range = (start_yr, split_yr)
+        recent_range = (split_yr + 1, end_yr)
+    else:
+        early_range = (max(1950, start_yr - 3), max(1950, start_yr - 1))
+        recent_range = (start_yr, end_yr)
+
+    f_full = build_works_filter(inst_id, year_range, include_children, issn_filter_str)
+    f_early = build_works_filter(inst_id, early_range, include_children, issn_filter_str)
+    f_recent = build_works_filter(inst_id, recent_range, include_children, issn_filter_str)
+
+    def _get_group(filter_s: str, grp_by: str, per_p: int = 100):
+        return oa_get(
+            "/works",
+            {"filter": filter_s, "group_by": grp_by, "per_page": per_p},
+            api_key_override=api_key_str,
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fut_early = pool.submit(_get_group, f_early, "primary_topic.id", 150)
+        fut_recent = pool.submit(_get_group, f_recent, "primary_topic.id", 150)
+        fut_funders = pool.submit(_get_group, f_full, "funders.id", 30)
+        fut_partners = pool.submit(_get_group, f_full, "authorships.institutions.id", 40)
+
+        res_early = fut_early.result()
+        res_recent = fut_recent.result()
+        res_funders = fut_funders.result()
+        res_partners = fut_partners.result()
+
+    early_map = {}
+    for g in res_early.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            tid = g["key"].replace("https://openalex.org/", "")
+            early_map[tid] = (g["key_display_name"], int(g["count"]))
+
+    recent_map = {}
+    for g in res_recent.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            tid = g["key"].replace("https://openalex.org/", "")
+            recent_map[tid] = (g["key_display_name"], int(g["count"]))
+
+    all_tids = set(early_map.keys()) | set(recent_map.keys())
+    topic_rows = []
+    for tid in all_tids:
+        t_name = recent_map.get(tid, early_map.get(tid))[0]
+        c_early = early_map.get(tid, (t_name, 0))[1]
+        c_recent = recent_map.get(tid, (t_name, 0))[1]
+        total_t = c_early + c_recent
+        if total_t < 5:
+            continue
+        if c_early > 0:
+            growth_pct = round(((c_recent - c_early) / c_early) * 100, 1)
+        else:
+            growth_pct = 100.0 if c_recent > 0 else 0.0
+        topic_rows.append(
+            {
+                "Topic": t_name,
+                f"Earlier ({early_range[0]}–{early_range[1]})": c_early,
+                f"Recent ({recent_range[0]}–{recent_range[1]})": c_recent,
+                "Total Works": total_t,
+                "Momentum (%)": growth_pct,
+                "Net Gain": c_recent - c_early,
+            }
+        )
+
+    df_topics = pd.DataFrame(topic_rows)
+    if not df_topics.empty:
+        df_topics = df_topics.sort_values(by=["Net Gain", "Total Works"], ascending=[False, False]).reset_index(drop=True)
+
+    funder_rows = []
+    for g in res_funders.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            funder_rows.append(
+                {
+                    "Funding Agency / Sponsor": g["key_display_name"],
+                    "Funded Publications": int(g["count"]),
+                }
+            )
+
+    partner_rows = []
+    for g in res_partners.get("group_by", []):
+        if g.get("key") and g.get("key_display_name"):
+            pid = g["key"].replace("https://openalex.org/", "")
+            if pid == inst_id:
+                continue
+            partner_rows.append(
+                {
+                    "Partner_ID": pid,
+                    "Collaborating Organization": g["key_display_name"],
+                    "Joint Publications": int(g["count"]),
+                }
+            )
+
+    return {
+        "early_range": early_range,
+        "recent_range": recent_range,
+        "df_topics": df_topics,
+        "df_funders": pd.DataFrame(funder_rows[:20]),
+        "df_partners": pd.DataFrame(partner_rows[:20]),
+    }
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def extract_author_email_from_works(author_short_id: str, api_key_str: str = "") -> str:
     """
@@ -509,6 +742,14 @@ def fetch_top_authors(
     return pd.DataFrame(rows)
 
 
+def parse_uploaded_issns_set(uploaded_file) -> set:
+    if uploaded_file is None:
+        return set()
+    raw_text = uploaded_file.getvalue().decode("utf-8", errors="ignore")
+    found = re.findall(r"\b\d{4}-\d{3}[\dXx]\b", raw_text)
+    return {x.upper() for x in found}
+
+
 def parse_uploaded_issns(uploaded_file) -> str:
     if uploaded_file is None:
         return ""
@@ -542,7 +783,7 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 
 
 # -----------------------------------------------------------------------------
-# COMPREHENSIVE EXECUTIVE SALES VISIT REPORT (ALL FILTERS + SUBJECT BIFURCATION)
+# REPORT 1: COMPREHENSIVE EXECUTIVE SALES VISIT BRIEFING (WITH VENUES & PUBLISHERS)
 # -----------------------------------------------------------------------------
 def build_executive_visit_report_html(
     selected_names: list,
@@ -552,6 +793,9 @@ def build_executive_visit_report_html(
     df_oa: pd.DataFrame,
     df_fields_all: pd.DataFrame,
     df_subfields_all: pd.DataFrame,
+    df_venues_target: pd.DataFrame,
+    df_publishers_all: pd.DataFrame,
+    catalog_issn_set: set,
     drilldown_field_name: str,
     year_range: tuple,
     total_group_works: int,
@@ -559,13 +803,6 @@ def build_executive_visit_report_html(
     prepared_by: str = "Institutional Outreach & Research Intelligence Team",
     visit_purpose: str = "Executive Research Benchmarking & Institutional Engagement Briefing",
 ) -> str:
-    """
-    Builds a comprehensive, print-ready HTML/PDF briefing dossier including:
-    - All selected organizations in header & KPI grid
-    - Active filter badges (Year Window, ROR Lineage, ISSN Filter, Field Filter)
-    - Cohort Share Donut, YoY Trajectory Line, Open Access Mix, Broad Field Chart & Subfield Drill-Down Chart
-    - Complete Peer Scorecard Table, Complete Subject-Wise Bifurcation Matrix, and Top Subfields Matrix
-    """
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
     num_orgs = len(selected_names)
@@ -579,7 +816,6 @@ def build_executive_visit_report_html(
     highest_oa_row = ranked_summary.sort_values("OA Share (%)", ascending=False).iloc[0]
     highest_h_row = ranked_summary.sort_values("h-index", ascending=False).iloc[0]
 
-    # Header Title & Organization Pills
     if num_orgs == 1:
         hero_title = esc(selected_names[0])
         hero_badges_html = f'<span class="org-pill focus-org">{esc(selected_names[0])} ({esc(str(leader_row["Category"]))})</span>'
@@ -593,12 +829,10 @@ def build_executive_visit_report_html(
             pills.append(f'<span class="{cls}">#{idx+1} {esc(org_n)}</span>')
         hero_badges_html = "".join(pills)
 
-    # Active Filter Pills
     filter_badges_html = "".join(
         [f'<span class="filter-pill">{esc(f_item)}</span>' for f_item in active_filters_summary]
     )
 
-    # Individual KPI Cards for EVERY selected organization
     all_org_cards_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
@@ -644,7 +878,6 @@ def build_executive_visit_report_html(
         </div>
         """
 
-    # Cohort-wide talking points
     top_domain_insight = "Multi-disciplinary research output spanning core science, engineering, and applied domains."
     if not df_fields_all.empty and total_group_works > 0:
         cohort_fields = df_fields_all.groupby("Subject")["Works"].sum().sort_values(ascending=False)
@@ -682,9 +915,7 @@ def build_executive_visit_report_html(
             f"<strong>{leader_row['OA Share (%)']}%</strong> Open Access share."
         )
 
-    # -------------------------------------------------------------------------
-    # EMBEDDED PLOTLY CHARTS (5 CHARTS COVERING ALL DIMENSIONS)
-    # -------------------------------------------------------------------------
+    # Embedded Plotly Charts
     fig_pie = px.pie(
         ranked_summary,
         names="ShortName",
@@ -758,7 +989,6 @@ def build_executive_visit_report_html(
     )
     oa_json = fig_oa.to_json()
 
-    # Chart 4: Broad Subject Field Comparison (Full Subject Labels Visible)
     if not df_fields_all.empty:
         top10_subjects = (
             df_fields_all.groupby("Subject")["Works"]
@@ -790,7 +1020,6 @@ def build_executive_visit_report_html(
         fig_subj = px.bar(title="No subject data available")
     subj_json = fig_subj.to_json()
 
-    # Chart 5: Subfield Drill-Down Chart (Full Subfield Labels Visible)
     if not df_subfields_all.empty:
         top10_sf = (
             df_subfields_all.groupby("Subject")["Works"]
@@ -822,9 +1051,39 @@ def build_executive_visit_report_html(
         fig_sf = px.bar(title="No subfield data available")
     sf_json = fig_sf.to_json()
 
-    # -------------------------------------------------------------------------
-    # TABLE 1: PEER SCORECARD
-    # -------------------------------------------------------------------------
+    # Chart 6: Top Publishers Across Selected Organizations
+    if not df_publishers_all.empty:
+        top10_pubs = (
+            df_publishers_all.groupby("Publisher")["Works"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(10)
+            .index.tolist()
+        )
+        df_pub_chart = df_publishers_all[df_publishers_all["Publisher"].isin(top10_pubs)]
+        fig_pub = px.bar(
+            df_pub_chart,
+            x="Works",
+            y="Publisher",
+            color="ShortName",
+            orientation="h",
+            barmode="group" if num_orgs <= 4 else "stack",
+            color_discrete_sequence=CHART_COLORS,
+        )
+        fig_pub.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10.5), automargin=True),
+            xaxis=dict(title=dict(text="Publications", standoff=10)),
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.25, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=95, l=220, r=20),
+            height=400,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
+    else:
+        fig_pub = px.bar(title="No publisher data available")
+    pub_json = fig_pub.to_json()
+
+    # Table 1: Peer Scorecard
     scorecard_rows_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
@@ -843,9 +1102,7 @@ def build_executive_visit_report_html(
         </tr>
         """
 
-    # -------------------------------------------------------------------------
-    # TABLE 2: COMPLETE SUBJECT-WISE BIFURCATION MATRIX
-    # -------------------------------------------------------------------------
+    # Table 2: Complete Subject-Wise Bifurcation Matrix
     ordered_short_cols = [str(r["ShortName"]) for _, r in ranked_summary.iterrows()]
     subject_matrix_header_html = "".join(
         [f'<th style="text-align:right;">{esc(sc)}</th>' for sc in ordered_short_cols]
@@ -883,9 +1140,7 @@ def build_executive_visit_report_html(
         colspan_cnt = len(ordered_short_cols) + 4
         subject_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subject breakdown available for active filters.</td></tr>'
 
-    # -------------------------------------------------------------------------
-    # TABLE 3: TOP SUBFIELDS BIFURCATION MATRIX (FOR SELECTED DRILL-DOWN FIELD)
-    # -------------------------------------------------------------------------
+    # Table 3: Top Subfields Bifurcation Matrix
     subfield_matrix_rows_html = ""
     if not df_subfields_all.empty:
         piv_sf = (
@@ -919,6 +1174,48 @@ def build_executive_visit_report_html(
     else:
         colspan_cnt = len(ordered_short_cols) + 4
         subfield_matrix_rows_html = f'<tr><td colspan="{colspan_cnt}" style="text-align:center;color:#64748B;">No subfield breakdown available.</td></tr>'
+
+    # Table 4: Top 20 Publishing Venues (Journals & Book Series) at Focus Org
+    venue_rows_html = ""
+    matched_venues = 0
+    if not df_venues_target.empty:
+        for idx, vr in df_venues_target.head(20).iterrows():
+            v_issns = set(vr.get("All_ISSNs") or [])
+            if vr.get("ISSN") and vr["ISSN"] != "—":
+                v_issns.add(str(vr["ISSN"]).upper())
+            is_cat_match = bool(catalog_issn_set and (v_issns & catalog_issn_set))
+            if is_cat_match:
+                matched_venues += 1
+            tr_bg = 'style="background:#ECFDF5;"' if is_cat_match else ""
+            fit_badge = (
+                '<span style="background:#16A34A;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;">CATALOG MATCH</span>'
+                if is_cat_match
+                else ("—" if not catalog_issn_set else "Prospect")
+            )
+            venue_rows_html += f"""
+            <tr {tr_bg}>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(vr['Journal / Book Series']))}</strong></td>
+                <td>{esc(str(vr['ISSN']))}</td>
+                <td>{esc(str(vr['Venue Type']))}</td>
+                <td>{esc(str(vr['Publisher']))}</td>
+                <td style="text-align:right;font-weight:700;">{int(vr['Works']):,}</td>
+                <td style="text-align:center;">{fit_badge}</td>
+            </tr>
+            """
+    else:
+        venue_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No venue metadata available.</td></tr>'
+
+    catalog_summary_banner = ""
+    if catalog_issn_set and not df_venues_target.empty:
+        top_n_cnt = min(len(df_venues_target), 20)
+        catalog_summary_banner = (
+            f'<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-left:4px solid #16A34A;'
+            f'padding:10px 14px;border-radius:6px;margin-bottom:12px;font-size:12.5px;color:#065F46;">'
+            f'<strong>Catalog Fit Highlight:</strong> <strong>{matched_venues} of the Top {top_n_cnt}</strong> '
+            f'publishing venues at <strong>{esc(target_org)}</strong> directly match your uploaded product/journal catalog ISSNs.'
+            f'</div>'
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1187,7 +1484,7 @@ def build_executive_visit_report_html(
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Executive Research Intelligence Briefing</strong> — Interactive charts, subject bifurcation & print-ready PDF layout</span>
+    <span><strong>Executive Research Intelligence Briefing</strong> — Charts, subject bifurcation, publisher mix & print-ready PDF</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
@@ -1294,6 +1591,31 @@ def build_executive_visit_report_html(
         </tbody>
       </table>
 
+      <div class="page-break"></div>
+      <h2 class="sec-head">🏢 Publisher Market Share & Top Publishing Venues ({esc(target_org)})</h2>
+      <div class="chart-card" style="margin-bottom:18px;">
+        <h3>📊 Top 10 Publishers by Output Across Selected Organizations</h3>
+        <div id="chart_pub" style="width:100%;height:400px;"></div>
+      </div>
+
+      {catalog_summary_banner}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px;">#</th>
+            <th>Top Journals, Proceedings & Book Series ({esc(target_org)})</th>
+            <th style="width:90px;">ISSN</th>
+            <th style="width:100px;">Type</th>
+            <th>Publisher</th>
+            <th style="text-align:right;width:75px;">Works</th>
+            <th style="text-align:center;width:105px;">Catalog Fit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {venue_rows_html}
+        </tbody>
+      </table>
+
       <div class="footer-note">
         <span>Data powered by OpenAlex (ROR-verified institutional roll-up). Individual researcher records omitted per executive report configuration.</span>
         <span>Generated on {today_str}.</span>
@@ -1308,15 +1630,513 @@ def build_executive_visit_report_html(
   const oaSpec = {oa_json};
   const subjSpec = {subj_json};
   const sfSpec = {sf_json};
+  const pubSpec = {pub_json};
 
   Plotly.newPlot('chart_pie', pieSpec.data, pieSpec.layout, cfg);
   Plotly.newPlot('chart_line', lineSpec.data, lineSpec.layout, cfg);
   Plotly.newPlot('chart_oa', oaSpec.data, oaSpec.layout, cfg);
   Plotly.newPlot('chart_subj', subjSpec.data, subjSpec.layout, cfg);
   Plotly.newPlot('chart_sf', sfSpec.data, sfSpec.layout, cfg);
+  Plotly.newPlot('chart_pub', pubSpec.data, pubSpec.layout, cfg);
 
   window.addEventListener('beforeprint', () => {{
-    ['chart_pie', 'chart_line', 'chart_oa', 'chart_subj', 'chart_sf'].forEach(id => {{
+    ['chart_pie', 'chart_line', 'chart_oa', 'chart_subj', 'chart_sf', 'chart_pub'].forEach(id => {{
+      const el = document.getElementById(id);
+      if (el) Plotly.Plots.resize(el);
+    }});
+  }});
+</script>
+</body>
+</html>"""
+
+
+# -----------------------------------------------------------------------------
+# REPORT 2: STRATEGIC R&D FOCUS & COMMERCIAL BETS DOSSIER (100% OPENALEX)
+# -----------------------------------------------------------------------------
+def build_strategic_rd_report_html(
+    target_org: str,
+    target_category: str,
+    target_details: dict,
+    intel_bundle: dict,
+    year_range: tuple,
+    include_children: bool,
+    prepared_by: str = "Strategic Research Intelligence & Product Advisory Team",
+) -> str:
+    """
+    Separate dedicated executive report revealing where a corporate R&D lab or university
+    is focusing its investments: surging niche topics, active grant funders, and co-publishing partners.
+    """
+    esc = html.escape
+    today_str = datetime.now().strftime("%d %B %Y")
+    early_r = intel_bundle["early_range"]
+    recent_r = intel_bundle["recent_range"]
+    df_topics = intel_bundle["df_topics"]
+    df_funders = intel_bundle["df_funders"]
+    df_partners = intel_bundle["df_partners"]
+
+    stats = target_details.get("summary_stats") or {}
+    all_works = int(target_details.get("works_count") or 0)
+    h_idx = int(stats.get("h_index") or 0)
+    cites_2yr = round(float(stats.get("2yr_mean_citedness") or 0.0), 2)
+
+    early_col = f"Earlier ({early_r[0]}–{early_r[1]})"
+    recent_col = f"Recent ({recent_r[0]}–{recent_r[1]})"
+
+    # Build strategic takeaways
+    bet_bullets = []
+    if not df_topics.empty:
+        top_bet = df_topics.iloc[0]
+        bet_bullets.append(
+            f"<strong>#1 Surging R&D Priority:</strong> <strong>{esc(str(top_bet['Topic']))}</strong> "
+            f"accelerated by <strong>{top_bet['Momentum (%)']:+.1f}%</strong> "
+            f"(from {int(top_bet[early_col]):,} works in {early_r[0]}–{early_r[1]} to "
+            f"<strong>{int(top_bet[recent_col]):,}</strong> works in {recent_r[0]}–{recent_r[1]})."
+        )
+        if len(df_topics) >= 3:
+            next_two = ", ".join([f"<strong>{esc(str(x))}</strong>" for x in df_topics.iloc[1:3]["Topic"]])
+            bet_bullets.append(
+                f"<strong>Secondary Allied Expansion Areas:</strong> Rapid recent growth also recorded in {next_two}."
+            )
+    else:
+        bet_bullets.append("Insufficient multi-year topic split data to compute velocity signals.")
+
+    if not df_funders.empty:
+        top_funder = df_funders.iloc[0]
+        bet_bullets.append(
+            f"<strong>Primary Funding Money Trail:</strong> <strong>{esc(str(top_funder['Funding Agency / Sponsor']))}</strong> "
+            f"is the top acknowledged sponsor ({int(top_funder['Funded Publications']):,} funded works), indicating active grant-backed capital deployment."
+        )
+
+    if not df_partners.empty:
+        top_partner = df_partners.iloc[0]
+        bet_bullets.append(
+            f"<strong>Lead External Co-Development Partner:</strong> Closest external R&D collaboration is with "
+            f"<strong>{esc(str(top_partner['Collaborating Organization']))}</strong> ({int(top_partner['Joint Publications']):,} joint works)."
+        )
+
+    bullets_html = "".join([f"<li>{b}</li>" for b in bet_bullets])
+
+    # Chart 1: Surging Niche Topics (Earlier vs Recent Grouped Bar)
+    if not df_topics.empty:
+        top12_t = df_topics.head(12).copy()
+        t_melt = top12_t.melt(
+            id_vars=["Topic"],
+            value_vars=[early_col, recent_col],
+            var_name="Period",
+            value_name="Works",
+        )
+        fig_vel = px.bar(
+            t_melt,
+            x="Works",
+            y="Topic",
+            color="Period",
+            orientation="h",
+            barmode="group",
+            color_discrete_map={early_col: "#94A3B8", recent_col: "#2563EB"},
+        )
+        fig_vel.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10.5), automargin=True),
+            xaxis=dict(title=dict(text="Publications Count", standoff=10)),
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.20, xanchor="center", x=0.5, font=dict(size=10)),
+            margin=dict(t=15, b=80, l=250, r=20),
+            height=430,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
+    else:
+        fig_vel = px.bar(title="No topic velocity data available")
+    vel_json = fig_vel.to_json()
+
+    # Chart 2: Top Grant Funders
+    if not df_funders.empty:
+        fig_fnd = px.bar(
+            df_funders.head(10),
+            x="Funded Publications",
+            y="Funding Agency / Sponsor",
+            orientation="h",
+            color_discrete_sequence=["#0D9488"],
+        )
+        fig_fnd.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10), automargin=True),
+            xaxis=dict(title=dict(text="Funded Works", standoff=10)),
+            margin=dict(t=15, b=55, l=220, r=15),
+            height=360,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
+    else:
+        fig_fnd = px.bar(title="No funder acknowledgments indexed")
+    fnd_json = fig_fnd.to_json()
+
+    # Chart 3: Top External R&D Partners
+    if not df_partners.empty:
+        fig_prt = px.bar(
+            df_partners.head(10),
+            x="Joint Publications",
+            y="Collaborating Organization",
+            orientation="h",
+            color_discrete_sequence=["#7C3AED"],
+        )
+        fig_prt.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10), automargin=True),
+            xaxis=dict(title=dict(text="Joint Publications", standoff=10)),
+            margin=dict(t=15, b=55, l=220, r=15),
+            height=360,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
+    else:
+        fig_prt = px.bar(title="No external co-authorship partners indexed")
+    prt_json = fig_prt.to_json()
+
+    # Table 1: Top 20 Emerging Niche Topics
+    topic_rows_html = ""
+    if not df_topics.empty:
+        for idx, tr in df_topics.head(20).iterrows():
+            mom = float(tr["Momentum (%)"])
+            mom_color = "#16A34A" if mom > 25 else ("#2563EB" if mom >= 0 else "#64748B")
+            topic_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(tr['Topic']))}</strong></td>
+                <td style="text-align:right;">{int(tr[early_col]):,}</td>
+                <td style="text-align:right;font-weight:700;">{int(tr[recent_col]):,}</td>
+                <td style="text-align:right;">+{int(tr['Net Gain']):,}</td>
+                <td style="text-align:right;font-weight:700;color:{mom_color};">{mom:+.1f}%</td>
+            </tr>
+            """
+    else:
+        topic_rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;">No emerging topic velocity data available.</td></tr>'
+
+    # Table 2: Grant Funders & Partners Side-by-Side
+    funder_rows_html = ""
+    if not df_funders.empty:
+        for idx, fr in df_funders.head(15).iterrows():
+            funder_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(fr['Funding Agency / Sponsor']))}</strong></td>
+                <td style="text-align:right;font-weight:700;">{int(fr['Funded Publications']):,}</td>
+            </tr>
+            """
+    else:
+        funder_rows_html = '<tr><td colspan="3" style="text-align:center;color:#64748B;">No grant funder acknowledgments indexed.</td></tr>'
+
+    partner_rows_html = ""
+    if not df_partners.empty:
+        for idx, pr in df_partners.head(15).iterrows():
+            partner_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(pr['Collaborating Organization']))}</strong></td>
+                <td style="text-align:right;font-weight:700;">{int(pr['Joint Publications']):,}</td>
+            </tr>
+            """
+    else:
+        partner_rows_html = '<tr><td colspan="3" style="text-align:center;color:#64748B;">No external co-authorship partners indexed.</td></tr>'
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Strategic R&D Focus & Commercial Bets — {esc(target_org)}</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  @page {{ size: A4; margin: 12mm; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1E293B;
+    background: #F1F5F9;
+    margin: 0;
+    padding: 18px;
+    line-height: 1.42;
+  }}
+  .print-toolbar {{
+    max-width: 1080px;
+    margin: 0 auto 14px auto;
+    background: #0F172A;
+    color: #F8FAFC;
+    padding: 12px 20px;
+    border-radius: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .print-btn {{
+    background: #0D9488;
+    color: #FFFFFF;
+    border: none;
+    padding: 9px 18px;
+    border-radius: 7px;
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+  }}
+  .print-btn:hover {{ background: #0F766E; }}
+  .sheet {{
+    max-width: 1080px;
+    margin: 0 auto;
+    background: #FFFFFF;
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+    overflow: hidden;
+  }}
+  .hero {{
+    background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #0D9488 100%);
+    color: #FFFFFF;
+    padding: 26px 32px;
+  }}
+  .hero-badge {{
+    display: inline-block;
+    background: rgba(255,255,255,0.16);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }}
+  .hero h1 {{
+    margin: 0 0 6px 0;
+    font-size: 25px;
+    font-weight: 700;
+  }}
+  .hero-sub {{
+    margin: 0 0 12px 0;
+    font-size: 13.5px;
+    color: #CCFBF1;
+  }}
+  .hero-meta {{
+    padding-top: 10px;
+    border-top: 1px solid rgba(255,255,255,0.22);
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #E2E8F0;
+  }}
+  .content {{ padding: 24px 32px; }}
+  .kpi-strip {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 20px;
+  }}
+  .kpi-box {{
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-top: 4px solid #0D9488;
+    border-radius: 8px;
+    padding: 12px 14px;
+  }}
+  .kpi-lbl {{ font-size: 10.5px; font-weight: 700; color: #64748B; text-transform: uppercase; }}
+  .kpi-val {{ font-size: 21px; font-weight: 800; color: #0F172A; margin: 3px 0; }}
+  .kpi-sub {{ font-size: 11.5px; color: #475569; }}
+  .signal-box {{
+    background: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    border-left: 5px solid #1D4ED8;
+    border-radius: 8px;
+    padding: 14px 18px;
+    margin-bottom: 22px;
+  }}
+  .signal-box h3 {{ margin: 0 0 8px 0; font-size: 14.5px; color: #1E3A8A; }}
+  .signal-box ul {{ margin: 0; padding-left: 18px; font-size: 13px; color: #1E293B; }}
+  .signal-box li {{ margin-bottom: 5px; }}
+  .chart-card {{
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: #FFFFFF;
+    margin-bottom: 20px;
+  }}
+  .chart-card h3 {{
+    margin: 0 0 6px 0;
+    font-size: 13.5px;
+    color: #0F172A;
+    border-bottom: 1px solid #E2E8F0;
+    padding-bottom: 6px;
+  }}
+  .two-col {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    margin-bottom: 20px;
+  }}
+  h2.sec-head {{
+    font-size: 15.5px;
+    color: #0F172A;
+    margin: 20px 0 10px 0;
+    border-bottom: 2px solid #E2E8F0;
+    padding-bottom: 5px;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+    margin-bottom: 18px;
+  }}
+  th {{
+    background: #0F172A;
+    color: #FFFFFF;
+    text-align: left;
+    padding: 7px 8px;
+    font-weight: 600;
+  }}
+  td {{
+    padding: 6px 8px;
+    border-bottom: 1px solid #E2E8F0;
+    vertical-align: top;
+  }}
+  tr:nth-child(even) {{ background: #F8FAFC; }}
+  .footer-note {{
+    font-size: 11px;
+    color: #64748B;
+    border-top: 1px solid #E2E8F0;
+    padding-top: 10px;
+    margin-top: 12px;
+    display: flex;
+    justify-content: space-between;
+  }}
+  @media print {{
+    body {{ background: #FFFFFF; padding: 0; }}
+    .print-toolbar {{ display: none !important; }}
+    .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
+    .two-col {{ grid-template-columns: 1fr !important; }}
+    .chart-card {{ break-inside: avoid; }}
+    .page-break {{ page-break-before: always; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, grant funding & industry alliances</span>
+    <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
+  </div>
+
+  <div class="sheet">
+    <div class="hero">
+      <div class="hero-badge">{esc(target_category)} Sector • R&D Investment & Commercial Focus Signal</div>
+      <h1>{esc(target_org)}</h1>
+      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Grant Money Trails & Co-Development Partners ({year_range[0]}–{year_range[1]})</p>
+      <div class="hero-meta">
+        <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
+        <span>Date: <strong>{today_str}</strong> • Scope: {'Parent + Affiliated Centres' if include_children else 'Parent ROR Entity'}</span>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="kpi-strip">
+        <div class="kpi-box">
+          <div class="kpi-lbl">All-Time Indexed Output</div>
+          <div class="kpi-val">{all_works:,}</div>
+          <div class="kpi-sub">Institutional h-index: {h_idx}</div>
+        </div>
+        <div class="kpi-box" style="border-top-color:#2563EB;">
+          <div class="kpi-lbl">2-Yr Citation Velocity</div>
+          <div class="kpi-val">{cites_2yr}</div>
+          <div class="kpi-sub">Mean cites per recent paper</div>
+        </div>
+        <div class="kpi-box" style="border-top-color:#7C3AED;">
+          <div class="kpi-lbl">Active Grant Sponsors</div>
+          <div class="kpi-val">{len(df_funders)}</div>
+          <div class="kpi-sub">Top funders indexed</div>
+        </div>
+        <div class="kpi-box" style="border-top-color:#D97706;">
+          <div class="kpi-lbl">External R&D Partners</div>
+          <div class="kpi-val">{len(df_partners)}</div>
+          <div class="kpi-sub">Co-publishing organizations</div>
+        </div>
+      </div>
+
+      <div class="signal-box">
+        <h3>🧭 Strategic R&D Direction & Product Positioning Signals</h3>
+        <ul>{bullets_html}</ul>
+      </div>
+
+      <div class="chart-card">
+        <h3>🚀 Fastest-Accelerating Niche Research Topics ({early_r[0]}–{early_r[1]} vs. {recent_r[0]}–{recent_r[1]})</h3>
+        <div id="chart_vel" style="width:100%;height:430px;"></div>
+      </div>
+
+      <h2 class="sec-head">📈 Top 20 Emerging Niche Topics & Allied Technology Shifts</h2>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px;">#</th>
+            <th>Granular Research Topic (OpenAlex 4,516-Topic Taxonomy)</th>
+            <th style="text-align:right;width:115px;">{esc(early_col)}</th>
+            <th style="text-align:right;width:115px;">{esc(recent_col)}</th>
+            <th style="text-align:right;width:85px;">Net Gain</th>
+            <th style="text-align:right;width:95px;">Velocity %</th>
+          </tr>
+        </thead>
+        <tbody>
+          {topic_rows_html}
+        </tbody>
+      </table>
+
+      <div class="page-break"></div>
+      <div class="two-col">
+        <div class="chart-card">
+          <h3>💰 Active Grant Funders & Sponsors</h3>
+          <div id="chart_fnd" style="width:100%;height:360px;"></div>
+        </div>
+        <div class="chart-card">
+          <h3>🤝 Top External Co-Authorship Partners</h3>
+          <div id="chart_prt" style="width:100%;height:360px;"></div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <h2 class="sec-head">💰 Grant Funding Agencies & Corporate Sponsors</h2>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px;">#</th>
+                <th>Funding Organization</th>
+                <th style="text-align:right;width:95px;">Funded Works</th>
+              </tr>
+            </thead>
+            <tbody>{funder_rows_html}</tbody>
+          </table>
+        </div>
+        <div>
+          <h2 class="sec-head">🤝 Allied Industry & Academic Collaborators</h2>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px;">#</th>
+                <th>Partner Institution / Corporate Lab</th>
+                <th style="text-align:right;width:95px;">Joint Works</th>
+              </tr>
+            </thead>
+            <tbody>{partner_rows_html}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        <span>Data powered by OpenAlex (4,516-Topic Taxonomy, Funders Graph & ROR Co-Authorship Network).</span>
+        <span>Generated on {today_str} for strategic product & sales intelligence.</span>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const cfg = {{responsive: true, displayModeBar: false}};
+  const velSpec = {vel_json};
+  const fndSpec = {fnd_json};
+  const prtSpec = {prt_json};
+
+  Plotly.newPlot('chart_vel', velSpec.data, velSpec.layout, cfg);
+  Plotly.newPlot('chart_fnd', fndSpec.data, fndSpec.layout, cfg);
+  Plotly.newPlot('chart_prt', prtSpec.data, prtSpec.layout, cfg);
+
+  window.addEventListener('beforeprint', () => {{
+    ['chart_vel', 'chart_fnd', 'chart_prt'].forEach(id => {{
       const el = document.getElementById(id);
       if (el) Plotly.Plots.resize(el);
     }});
@@ -1489,6 +2309,15 @@ with st.sidebar:
         if issn_filter_str:
             st.success(f"Active ISSN filter: {len(issn_filter_str.split('|'))} ISSNs loaded.")
 
+    with st.expander("🎯 Optional: Your Catalog ISSNs (Product Fit)"):
+        st.caption(
+            "Upload a CSV or TXT of your own journal/eBook ISSNs to highlight matching titles and calculate Catalog Fit % in the Venues tab and Briefing Report."
+        )
+        catalog_file = st.file_uploader("Upload Catalog ISSNs (.csv / .txt)", type=["csv", "txt"], key="catalog_issn_up")
+        catalog_issn_set = parse_uploaded_issns_set(catalog_file)
+        if catalog_issn_set:
+            st.success(f"Catalog loaded: {len(catalog_issn_set):,} ISSNs ready for matching.")
+
     with st.expander("🔑 Optional: OpenAlex API Key"):
         st.text_input(
             "API Key (press Enter, then click Refresh)",
@@ -1513,7 +2342,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, Top Researchers, and printable Executive Visit Reports."
+        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, publishing venue/catalog fit, strategic R&D signals, and printable Executive Reports."
     )
     st.stop()
 
@@ -1538,11 +2367,11 @@ for iid in ordered_ids:
     short_axis_map[full_n] = compact_axis_name(full_n)
     type_map[full_n] = meta["type_label"]
 
-top_ctrl1, top_ctrl2 = st.columns([1.3, 1.7])
+top_ctrl1, top_ctrl2 = st.columns([1.15, 1.85])
 with top_ctrl1:
     if len(selected_names) > 1:
         target_short = st.selectbox(
-            "🎯 Highlighted Focus Organization (for Subject Pie & Highlight):",
+            "🎯 Focus Organization (for Venues & Strategic R&D):",
             options=selected_names,
             index=0,
         )
@@ -1553,10 +2382,12 @@ with top_ctrl2:
     active_view = st.radio(
         "🧭 Analytics View:",
         options=[
-            "📈 Executive Share & Trends",
-            "🔬 Subject-Wise Comparative",
-            "🎓 Top Researchers Directory",
-            "📄 Sales Visit Briefing Report",
+            "📈 Share & Trends",
+            "🔬 Subject Comparative",
+            "📚 Journals & Publishers",
+            "🎓 Top Researchers",
+            "📄 Sales Visit Report",
+            "🚀 Strategic R&D Focus",
         ],
         horizontal=True,
     )
@@ -1693,9 +2524,9 @@ for start_i in range(0, len(ranked_live), cols_per_row):
 st.divider()
 
 # =============================================================================
-# VIEW 1: EXECUTIVE SHARE & TRENDS
+# VIEW 1: SHARE & TRENDS
 # =============================================================================
-if active_view == "📈 Executive Share & Trends":
+if active_view == "📈 Share & Trends":
     c_left, c_right = st.columns([1.05, 1.35])
 
     with c_left:
@@ -1824,9 +2655,9 @@ if active_view == "📈 Executive Share & Trends":
 
 
 # =============================================================================
-# VIEW 2: SUBJECT-WISE COMPARATIVE
+# VIEW 2: SUBJECT COMPARATIVE
 # =============================================================================
-elif active_view == "🔬 Subject-Wise Comparative":
+elif active_view == "🔬 Subject Comparative":
     st.subheader("🔬 Broad Academic & R&D Field Comparison")
 
     def _fetch_field(clean_name: str, iid: str):
@@ -2061,9 +2892,106 @@ elif active_view == "🔬 Subject-Wise Comparative":
 
 
 # =============================================================================
-# VIEW 3: TOP RESEARCHERS DIRECTORY (50 / 100 / 200 / 500 + EMAILS)
+# VIEW 3: JOURNALS, PUBLISHERS & CATALOG FIT
 # =============================================================================
-elif active_view == "🎓 Top Researchers Directory":
+elif active_view == "📚 Journals & Publishers":
+    st.subheader(f"📚 Where Researchers Publish & Publisher Share ({target_short})")
+    st.caption(
+        "Helps sales & product teams identify which exact journals, book series, and publishers dominate an account—and match them against your uploaded Catalog ISSNs."
+    )
+
+    def _fetch_vp(clean_name: str, iid: str):
+        df_v, df_p = fetch_top_venues_and_publishers(
+            iid, year_range, include_children, issn_filter_str, api_key_str=current_api_key
+        )
+        if not df_p.empty:
+            df_p = df_p.copy()
+            df_p["Institute"] = clean_name
+            df_p["ShortName"] = short_axis_map[clean_name]
+        return clean_name, df_v, df_p
+
+    with st.spinner("Analyzing top journals, book series, and publisher share..."):
+        vp_results = {}
+        pub_frames = []
+        with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
+            futures = [pool.submit(_fetch_vp, cn, iid) for cn, iid in selected_ids.items()]
+            for fut in as_completed(futures):
+                cn, df_v, df_p = fut.result()
+                vp_results[cn] = df_v
+                if not df_p.empty:
+                    pub_frames.append(df_p)
+
+    col_vp1, col_vp2 = st.columns([1.05, 1.15])
+    with col_vp1:
+        st.markdown("#### 🏢 Top Publishers Across Selected Organizations")
+        if pub_frames:
+            df_pubs_all = pd.concat(pub_frames, ignore_index=True)
+            top10_p = (
+                df_pubs_all.groupby("Publisher")["Works"]
+                .sum()
+                .sort_values(ascending=False)
+                .head(10)
+                .index.tolist()
+            )
+            fig_pub_live = px.bar(
+                df_pubs_all[df_pubs_all["Publisher"].isin(top10_p)],
+                x="Works",
+                y="Publisher",
+                color="ShortName",
+                orientation="h",
+                barmode="group" if len(selected_names) <= 4 else "stack",
+                color_discrete_sequence=CHART_COLORS,
+                custom_data=["Institute"],
+            )
+            fig_pub_live.update_traces(
+                hovertemplate="<b>%{customdata[0]}</b><br>Publisher: %{y}<br>Works: %{x:,}<extra></extra>"
+            )
+            fig_pub_live.update_layout(
+                yaxis=dict(autorange="reversed", title="", automargin=True),
+                xaxis_title="Publications",
+                height=440,
+                legend=dict(title="", orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
+                margin=dict(t=20, b=85, l=10, r=15),
+            )
+            st.plotly_chart(fig_pub_live, use_container_width=True, config=PLOTLY_CONFIG)
+        else:
+            st.info("No publisher metadata returned.")
+
+    with col_vp2:
+        st.markdown(f"#### 📖 Top 25 Publishing Venues at {short_axis_map[target_short]}")
+        df_target_venues = vp_results.get(target_short, pd.DataFrame()).copy()
+        if not df_target_venues.empty:
+            def _check_fit(row):
+                v_issns = set(row.get("All_ISSNs") or [])
+                if row.get("ISSN") and row["ISSN"] != "—":
+                    v_issns.add(str(row["ISSN"]).upper())
+                if not catalog_issn_set:
+                    return "Upload Catalog ISSNs"
+                return "✅ In Your Catalog" if (v_issns & catalog_issn_set) else "Prospect / Whitespace"
+
+            df_target_venues["Catalog Fit"] = df_target_venues.apply(_check_fit, axis=1)
+            if catalog_issn_set:
+                match_cnt = int((df_target_venues["Catalog Fit"] == "✅ In Your Catalog").sum())
+                st.success(
+                    f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** venues at {target_short} match your uploaded ISSNs."
+                )
+
+            disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
+            st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=390)
+            st.download_button(
+                label=f"⬇️ Download Top Venues & Catalog Fit ({short_axis_map[target_short]}) CSV",
+                data=disp_venues.to_csv(index=False).encode("utf-8"),
+                file_name=f"top_venues_{selected_ids[target_short]}.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("No publishing venue records returned for this organization.")
+
+
+# =============================================================================
+# VIEW 4: TOP RESEARCHERS DIRECTORY (50 / 100 / 200 / 500 + EMAILS)
+# =============================================================================
+elif active_view == "🎓 Top Researchers":
     st.subheader("🎓 Top Affiliated Researchers Leaderboard")
     a_col1, a_col2, a_col3, a_col4 = st.columns([1.25, 0.95, 0.75, 1.05])
 
@@ -2208,12 +3136,12 @@ elif active_view == "🎓 Top Researchers Directory":
 
 
 # =============================================================================
-# VIEW 4: COMPREHENSIVE EXECUTIVE SALES VISIT BRIEFING REPORT
+# VIEW 5: COMPREHENSIVE EXECUTIVE SALES VISIT BRIEFING REPORT
 # =============================================================================
-elif active_view == "📄 Sales Visit Briefing Report":
+elif active_view == "📄 Sales Visit Report":
     st.subheader("📄 Comprehensive Executive Visit Briefing Dossier")
     st.caption(
-        "Combines all active filters, multi-organization KPI snapshots, 5 interactive/printable charts, complete subject-wise bifurcation, subfield drill-down, and peer scorecard—without individual researcher names."
+        "Combines all active filters, multi-organization KPI snapshots, 6 interactive/printable charts, complete subject-wise bifurcation, subfield drill-down, top publishers & publishing venues (with Catalog Match), and peer scorecard—without individual researcher names."
     )
 
     rep_col1, rep_col2 = st.columns(2)
@@ -2289,7 +3217,7 @@ elif active_view == "📄 Sales Visit Briefing Report":
                 "Restrict Report Metrics to Specific Research Field:",
                 options=["All Research Fields (Full Institutional Portfolio)"] + list(available_field_map.keys()),
                 index=0,
-                help="Select a specific research field to recalculate output, YoY trends, OA %, and subfield breakdown exclusively for that field.",
+                help="Select a specific research field to recalculate output, YoY trends, OA %, publisher share, and subfield breakdown exclusively for that field.",
             )
         with mf4:
             default_drill_idx = 0
@@ -2311,7 +3239,7 @@ elif active_view == "📄 Sales Visit Briefing Report":
         else ""
     )
 
-    with st.spinner("Generating multi-filter charts, subject-wise bifurcation & executive report..."):
+    with st.spinner("Generating multi-filter charts, subject-wise bifurcation, publisher mix & executive report..."):
         if active_field_id:
             def _fetch_filtered_bundle(clean_name: str, iid: str):
                 details = fetch_institution_details(iid, current_api_key)
@@ -2434,6 +3362,36 @@ elif active_view == "📄 Sales Visit Briefing Report":
                         sf_frames.append(res_sf)
             df_rep_subfields = pd.concat(sf_frames, ignore_index=True) if sf_frames else pd.DataFrame()
 
+        # Fetch Publishers & Top Venues for Report
+        effective_target = target_short if target_short in rep_selected_orgs else rep_selected_orgs[0]
+
+        def _fetch_rep_vp(clean_name: str, iid: str):
+            df_v, df_p = fetch_top_venues_and_publishers(
+                iid,
+                year_range,
+                include_children,
+                issn_filter_str,
+                field_id_filter=active_field_id,
+                api_key_str=current_api_key,
+            )
+            if not df_p.empty:
+                df_p = df_p.copy()
+                df_p["Institute"] = clean_name
+                df_p["ShortName"] = short_axis_map[clean_name]
+            return clean_name, df_v, df_p
+
+        rep_pub_frames = []
+        rep_target_venues = pd.DataFrame()
+        with ThreadPoolExecutor(max_workers=min(10, len(rep_selected_orgs))) as pool:
+            futures = [pool.submit(_fetch_rep_vp, cn, selected_ids[cn]) for cn in rep_selected_orgs]
+            for fut in as_completed(futures):
+                cn, df_v, df_p = fut.result()
+                if cn == effective_target:
+                    rep_target_venues = df_v
+                if not df_p.empty:
+                    rep_pub_frames.append(df_p)
+        df_rep_pubs_all = pd.concat(rep_pub_frames, ignore_index=True) if rep_pub_frames else pd.DataFrame()
+
         active_filters_list = [
             f"Sector Filter: {selected_category_label.split('(')[0].strip()}",
             f"Years: {year_range[0]}–{year_range[1]}",
@@ -2442,8 +3400,8 @@ elif active_view == "📄 Sales Visit Briefing Report":
         ]
         if issn_filter_str:
             active_filters_list.append(f"Journal Filter: {len(issn_filter_str.split('|'))} Scopus/WoS ISSNs")
-
-        effective_target = target_short if target_short in rep_selected_orgs else rep_selected_orgs[0]
+        if catalog_issn_set:
+            active_filters_list.append(f"Catalog Fit: {len(catalog_issn_set):,} ISSNs")
 
         report_html_str = build_executive_visit_report_html(
             selected_names=rep_selected_orgs,
@@ -2453,6 +3411,9 @@ elif active_view == "📄 Sales Visit Briefing Report":
             df_oa=df_rep_oa,
             df_fields_all=df_rep_fields,
             df_subfields_all=df_rep_subfields,
+            df_venues_target=rep_target_venues,
+            df_publishers_all=df_rep_pubs_all,
+            catalog_issn_set=catalog_issn_set,
             drilldown_field_name=rep_drill_field,
             year_range=year_range,
             total_group_works=rep_total_works,
@@ -2472,3 +3433,58 @@ elif active_view == "📄 Sales Visit Briefing Report":
 
     st.markdown("#### 👁️ Live Interactive Report Preview")
     st.components.v1.html(report_html_str, height=960, scrolling=True)
+
+
+# =============================================================================
+# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (100% OPENALEX)
+# =============================================================================
+elif active_view == "🚀 Strategic R&D Focus":
+    st.subheader(f"🚀 Strategic R&D Focus & Commercial Investment Signals: {target_short}")
+    st.caption(
+        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), acknowledged grant funding agencies, and external corporate/academic co-development partners."
+    )
+
+    rd_col1, rd_col2 = st.columns([1.1, 1.3])
+    with rd_col1:
+        rd_org = st.selectbox(
+            "Select Target Organization to Analyze:",
+            options=selected_names,
+            index=selected_names.index(target_short) if target_short in selected_names else 0,
+        )
+    with rd_col2:
+        rd_prepared_by = st.text_input(
+            "Prepared By (Report Header):",
+            value="Strategic Research Intelligence & Product Advisory Team",
+        )
+
+    rd_inst_id = selected_ids[rd_org]
+    with st.spinner(f"Analyzing niche topic acceleration, grant funders & R&D partners for {rd_org}..."):
+        rd_details = fetch_institution_details(rd_inst_id, current_api_key)
+        rd_bundle = fetch_strategic_rd_intelligence(
+            rd_inst_id,
+            year_range,
+            include_children,
+            issn_filter_str=issn_filter_str,
+            api_key_str=current_api_key,
+        )
+        rd_report_html = build_strategic_rd_report_html(
+            target_org=rd_org,
+            target_category=type_map[rd_org],
+            target_details=rd_details,
+            intel_bundle=rd_bundle,
+            year_range=year_range,
+            include_children=include_children,
+            prepared_by=rd_prepared_by.strip() or "Strategic Research Intelligence Team",
+        )
+
+    rd_slug = re.sub(r"[^A-Za-z0-9]+", "_", rd_org).strip("_")[:40]
+    st.download_button(
+        label=f"📥 Download Strategic R&D Focus Report — {rd_org} (Print / PDF Ready)",
+        data=rd_report_html.encode("utf-8"),
+        file_name=f"Strategic_RD_Focus_{rd_slug}.html",
+        mime="text/html",
+        type="primary",
+    )
+
+    st.markdown("#### 👁️ Live Strategic R&D Intelligence Preview")
+    st.components.v1.html(rd_report_html, height=960, scrolling=True)
