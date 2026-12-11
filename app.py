@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from urllib.parse import quote_plus
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import pandas as pd
@@ -72,6 +73,8 @@ TYPE_DISPLAY_LABELS = {
     "archive": "Archive",
     "other": "Other",
 }
+
+EMAIL_REGEX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 # -----------------------------------------------------------------------------
@@ -319,9 +322,44 @@ def fetch_subject_breakdown(
     return pd.DataFrame(rows)
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def extract_author_email_from_works(author_short_id: str, api_key_str: str = "") -> str:
+    """
+    Scan an author's most recent works in OpenAlex to extract any corresponding-author
+    email address deposited inside their raw_affiliation_strings.
+    """
+    data = oa_get(
+        "/works",
+        {
+            "filter": f"authorships.author.id:{author_short_id}",
+            "sort": "publication_year:desc",
+            "per_page": 15,
+            "select": "authorships",
+        },
+        api_key_override=api_key_str,
+    )
+    full_author_uri = f"https://openalex.org/{author_short_id}"
+    for work in data.get("results", []):
+        for authorship in work.get("authorships") or []:
+            author_obj = authorship.get("author") or {}
+            if author_obj.get("id") == full_author_uri:
+                for raw_aff in authorship.get("raw_affiliation_strings") or []:
+                    matches = EMAIL_REGEX.findall(raw_aff)
+                    for email in matches:
+                        cleaned = email.rstrip(".,;:)")
+                        # Ignore generic editorial/publisher system addresses
+                        if not any(
+                            skip in cleaned.lower()
+                            for skip in ("editorial", "support@", "permission", "reprint", "elsevier", "springer", "wiley")
+                        ):
+                            return cleaned.lower()
+    return "—"
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_top_authors(
     inst_id: str,
+    inst_display_name: str,
     sort_metric: str = "summary_stats.h_index:desc",
     topic_field_id: str = "",
     limit: int = 50,
@@ -341,25 +379,53 @@ def fetch_top_authors(
         },
         api_key_override=api_key_str,
     )
+    authors_raw = data.get("results", [])
+    if not authors_raw:
+        return pd.DataFrame()
+
+    # Fetch embedded corresponding emails in parallel across all returned authors
+    author_ids = [
+        a.get("id", "").replace("https://openalex.org/", "")
+        for a in authors_raw
+        if a.get("id")
+    ]
+    email_lookup = {}
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        future_to_id = {
+            pool.submit(extract_author_email_from_works, aid, api_key_str): aid
+            for aid in author_ids
+        }
+        for fut in as_completed(future_to_id):
+            aid = future_to_id[fut]
+            try:
+                email_lookup[aid] = fut.result()
+            except Exception:
+                email_lookup[aid] = "—"
+
     rows = []
-    for idx, author in enumerate(data.get("results", []), start=1):
+    for idx, author in enumerate(authors_raw, start=1):
         stats = author.get("summary_stats") or {}
         topics = [t.get("display_name", "") for t in (author.get("topics") or [])[:3]]
-        orcid_raw = author.get("orcid") or ""
-        orcid_clean = orcid_raw.replace("https://orcid.org/", "") if orcid_raw else "—"
         oa_url = author.get("id", "")
+        short_aid = oa_url.replace("https://openalex.org/", "")
+        author_name = author.get("display_name", "Unknown")
+        orcid_url = author.get("orcid") or ""
+        extracted_email = email_lookup.get(short_aid, "—")
+        faculty_search_url = f"https://www.google.com/search?q={quote_plus(f'{author_name} {inst_display_name} email')}"
 
         rows.append(
             {
                 "Rank": idx,
-                "Author Name": author.get("display_name", "Unknown"),
+                "Author Name": author_name,
+                "Email (from Publications)": extracted_email,
                 "h-index": int(stats.get("h_index") or 0),
                 "i10-index": int(stats.get("i10_index") or 0),
                 "Total Works": int(author.get("works_count") or 0),
                 "Total Citations": int(author.get("cited_by_count") or 0),
                 "2-Yr Mean Citedness": round(float(stats.get("2yr_mean_citedness") or 0.0), 2),
                 "Top Research Topics": ", ".join(topics) if topics else "—",
-                "ORCID": orcid_clean,
+                "ORCID": orcid_url if orcid_url else "",
+                "Faculty Lookup": faculty_search_url,
                 "OpenAlex Profile": oa_url,
             }
         )
@@ -415,7 +481,6 @@ with st.sidebar:
     with st.spinner("Loading all active Indian organizations from OpenAlex (A–Z)..."):
         df_all_insts = fetch_all_active_indian_institutions(api_key_str=current_api_key)
 
-    # Category / Sector Filter
     selected_category_label = st.selectbox(
         "🏷️ Organization Category",
         options=list(CATEGORY_OPTIONS.keys()),
@@ -466,7 +531,6 @@ with st.sidebar:
         else:
             view_df = df_category_filtered.copy()
 
-        # Keep already-checked organizations pinned at the top even if user switches category filter
         checked_set = set(st.session_state["checked_inst_ids"])
         if checked_set:
             checked_rows = df_all_insts[df_all_insts["id"].isin(checked_set)]
@@ -1104,7 +1168,7 @@ elif active_view == "🔬 Subject-Wise Comparative":
 
 
 # =============================================================================
-# VIEW 3: TOP 50 RESEARCHERS (PER ORGANIZATION)
+# VIEW 3: TOP 50 RESEARCHERS (WITH CORRESPONDING EMAILS & ORCID LINKS)
 # =============================================================================
 elif active_view == "🎓 Top 50 Researchers":
     st.subheader("🎓 Top 50 Affiliated Researchers Leaderboard")
@@ -1153,9 +1217,10 @@ elif active_view == "🎓 Top 50 Researchers":
     author_inst_id = selected_ids[author_inst_clean]
     author_field_id = field_filter_options[selected_author_field]
 
-    with st.spinner(f"Loading Top 50 researchers for {author_inst_clean}..."):
+    with st.spinner(f"Loading Top 50 researchers & extracting corresponding emails for {author_inst_clean}..."):
         df_authors = fetch_top_authors(
             author_inst_id,
+            inst_display_name=author_inst_clean,
             sort_metric=sort_param,
             topic_field_id=author_field_id,
             limit=50,
@@ -1177,7 +1242,14 @@ elif active_view == "🎓 Top 50 Researchers":
             color="Total Citations",
             color_continuous_scale="Blues",
             text=metric_col,
-            hover_data=["h-index", "i10-index", "Total Works", "Total Citations", "Top Research Topics"],
+            hover_data=[
+                "Email (from Publications)",
+                "h-index",
+                "i10-index",
+                "Total Works",
+                "Total Citations",
+                "Top Research Topics",
+            ],
         )
         fig_authors.update_traces(textposition="outside")
         fig_authors.update_layout(
@@ -1188,20 +1260,30 @@ elif active_view == "🎓 Top 50 Researchers":
         )
         st.plotly_chart(fig_authors, use_container_width=True, config=PLOTLY_CONFIG)
 
-        st.markdown(f"#### 📋 Complete Top {len(df_authors)} Researchers Directory")
+        emails_found_count = int((df_authors["Email (from Publications)"] != "—").sum())
+        st.markdown(
+            f"#### 📋 Complete Top {len(df_authors)} Researchers Directory "
+            f"*(Extracted {emails_found_count} corresponding emails from published affiliation metadata)*"
+        )
         st.dataframe(
             df_authors,
             use_container_width=True,
             hide_index=True,
-            height=500,
+            height=520,
             column_config={
+                "ORCID": st.column_config.LinkColumn(
+                    "ORCID", display_text="ORCID ↗"
+                ),
+                "Faculty Lookup": st.column_config.LinkColumn(
+                    "Directory Search", display_text="Find Email ↗"
+                ),
                 "OpenAlex Profile": st.column_config.LinkColumn(
                     "OpenAlex Profile", display_text="View Profile ↗"
                 ),
             },
         )
         st.download_button(
-            label=f"⬇️ Download Top {len(df_authors)} Authors ({author_inst_clean}) CSV",
+            label=f"⬇️ Download Top {len(df_authors)} Authors & Emails ({author_inst_clean}) CSV",
             data=df_authors.to_csv(index=False).encode("utf-8"),
             file_name=f"top_50_authors_{author_inst_id}.csv",
             mime="text/csv",
