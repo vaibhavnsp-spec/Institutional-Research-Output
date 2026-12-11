@@ -46,12 +46,31 @@ BASE_URL = "https://api.openalex.org"
 CHART_COLORS = px.colors.qualitative.Bold + px.colors.qualitative.Vivid
 MAX_SELECTED_INSTITUTES = 10
 
-# Shared Plotly configuration for smooth hardware-accelerated interactions
 PLOTLY_CONFIG = {
     "displayModeBar": True,
     "displaylogo": False,
     "responsive": True,
     "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
+}
+
+CATEGORY_OPTIONS = {
+    "All Organizations (Academic + Corporate + Labs)": None,
+    "🎓 Academic / Education Only": ["education"],
+    "🏢 Corporate / Industry R&D Only": ["company"],
+    "🏛️ Government & National Labs": ["government", "facility"],
+    "🏥 Healthcare & Hospitals": ["healthcare"],
+    "🌐 Nonprofit, Archive & Others": ["nonprofit", "archive", "other"],
+}
+
+TYPE_DISPLAY_LABELS = {
+    "education": "Academic",
+    "company": "Corporate",
+    "government": "Government",
+    "facility": "Research Facility",
+    "healthcare": "Healthcare",
+    "nonprofit": "Nonprofit",
+    "archive": "Archive",
+    "other": "Other",
 }
 
 
@@ -96,11 +115,39 @@ def oa_get(endpoint: str, params: dict, api_key_override: str = "") -> dict:
 @st.cache_data(ttl=21600, show_spinner=False)
 def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
     """
-    Fetch ALL Indian institutions in OpenAlex with >= 1 research work
-    (filter=country_code:IN,works_count:>0), sorted A -> Z.
+    Fetch ALL Indian organizations (Academic, Corporate, Government, Healthcare, etc.)
+    in OpenAlex with >= 1 research work (filter=country_code:IN,works_count:>0), sorted A -> Z.
     """
     records = []
     seen_ids = set()
+
+    def _parse_item(item: dict):
+        raw_id = item.get("id", "")
+        short_id = raw_id.replace("https://openalex.org/", "")
+        if not short_id or short_id in seen_ids:
+            return
+        seen_ids.add(short_id)
+
+        name = (item.get("display_name") or "").strip()
+        if not name:
+            return
+        city = ((item.get("geo") or {}).get("city") or "").strip()
+        works_cnt = int(item.get("works_count") or 0)
+        raw_type = (item.get("type") or "other").strip().lower()
+        type_label = TYPE_DISPLAY_LABELS.get(raw_type, raw_type.title())
+
+        base_label = f"{name} — {city}" if city else name
+        records.append(
+            {
+                "id": short_id,
+                "name": name,
+                "city": city,
+                "type_raw": raw_type,
+                "type_label": type_label,
+                "label": f"{base_label} [{type_label}]",
+                "works_count": works_cnt,
+            }
+        )
 
     if api_key_str:
         cursor = "*"
@@ -111,7 +158,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
                     "filter": "country_code:IN,works_count:>0",
                     "per_page": 200,
                     "cursor": cursor,
-                    "select": "id,display_name,geo,works_count",
+                    "select": "id,display_name,geo,works_count,type",
                 },
                 api_key_override=api_key_str,
             )
@@ -119,25 +166,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
             if not results:
                 break
             for item in results:
-                raw_id = item.get("id", "")
-                short_id = raw_id.replace("https://openalex.org/", "")
-                if not short_id or short_id in seen_ids:
-                    continue
-                seen_ids.add(short_id)
-                name = (item.get("display_name") or "").strip()
-                if not name:
-                    continue
-                city = ((item.get("geo") or {}).get("city") or "").strip()
-                works_cnt = int(item.get("works_count") or 0)
-                records.append(
-                    {
-                        "id": short_id,
-                        "name": name,
-                        "city": city,
-                        "label": f"{name} — {city}" if city else name,
-                        "works_count": works_cnt,
-                    }
-                )
+                _parse_item(item)
             cursor = (data.get("meta") or {}).get("next_cursor")
     else:
         for page_num in range(1, 101):
@@ -148,32 +177,14 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
                     "sort": "works_count:desc",
                     "per_page": 100,
                     "page": page_num,
-                    "select": "id,display_name,geo,works_count",
+                    "select": "id,display_name,geo,works_count,type",
                 },
             )
             results = data.get("results", [])
             if not results:
                 break
             for item in results:
-                raw_id = item.get("id", "")
-                short_id = raw_id.replace("https://openalex.org/", "")
-                if not short_id or short_id in seen_ids:
-                    continue
-                seen_ids.add(short_id)
-                name = (item.get("display_name") or "").strip()
-                if not name:
-                    continue
-                city = ((item.get("geo") or {}).get("city") or "").strip()
-                works_cnt = int(item.get("works_count") or 0)
-                records.append(
-                    {
-                        "id": short_id,
-                        "name": name,
-                        "city": city,
-                        "label": f"{name} — {city}" if city else name,
-                        "works_count": works_cnt,
-                    }
-                )
+                _parse_item(item)
             if len(results) < 100:
                 break
 
@@ -188,7 +199,7 @@ def fetch_institution_details(inst_id: str, api_key_str: str = "") -> dict:
     return oa_get(
         f"/institutions/{inst_id}",
         {
-            "select": "id,display_name,ror,homepage_url,works_count,cited_by_count,summary_stats,geo"
+            "select": "id,display_name,ror,homepage_url,works_count,cited_by_count,summary_stats,geo,type"
         },
         api_key_override=api_key_str,
     )
@@ -365,7 +376,7 @@ def parse_uploaded_issns(uploaded_file) -> str:
 
 
 def compact_axis_name(name: str, max_len: int = 24) -> str:
-    """Shorten long institution names for dense x-axes while keeping full names in hover/tables."""
+    """Shorten long organization names for dense x-axes while keeping full names in hover/tables."""
     replacements = [
         ("Indian Institute of Technology ", "IIT "),
         ("National Institute of Technology ", "NIT "),
@@ -373,10 +384,13 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
         ("Indian Institute of Science Education and Research ", "IISER "),
         ("All India Institute of Medical Sciences ", "AIIMS "),
         ("Indian Institute of Science", "IISc"),
+        ("Tata Consultancy Services", "TCS"),
         ("University of ", "Univ. of "),
         ("University", "Univ."),
         ("Institute of ", "Inst. of "),
         ("Technology", "Tech."),
+        ("Laboratories", "Labs"),
+        ("Limited", "Ltd."),
     ]
     short = name
     for old, new in replacements:
@@ -392,34 +406,49 @@ if "checked_inst_ids" not in st.session_state:
 
 
 # -----------------------------------------------------------------------------
-# SIDEBAR: SINGLE ALPHABETICAL CHECKBOX DROPDOWN (ALL ACTIVE INDIAN INSTITUTES)
+# SIDEBAR: CATEGORY FILTER + SINGLE ALPHABETICAL CHECKBOX DROPDOWN
 # -----------------------------------------------------------------------------
 with st.sidebar:
-    st.header("🏛️ Institute & Filter Setup")
+    st.header("🏛️ Organization & Filter Setup")
 
     current_api_key = get_api_key()
-    with st.spinner("Loading all active Indian institutes from OpenAlex (A–Z)..."):
+    with st.spinner("Loading all active Indian organizations from OpenAlex (A–Z)..."):
         df_all_insts = fetch_all_active_indian_institutions(api_key_str=current_api_key)
 
-    total_available = len(df_all_insts)
+    # Category / Sector Filter
+    selected_category_label = st.selectbox(
+        "🏷️ Organization Category",
+        options=list(CATEGORY_OPTIONS.keys()),
+        index=0,
+        help="Filter the A–Z list by Academic, Corporate/Industry R&D, Government Labs, Healthcare, or view all together.",
+    )
+    allowed_types = CATEGORY_OPTIONS[selected_category_label]
+
+    if allowed_types and not df_all_insts.empty:
+        df_category_filtered = df_all_insts[df_all_insts["type_raw"].isin(allowed_types)].copy()
+    else:
+        df_category_filtered = df_all_insts.copy()
+
+    total_in_category = len(df_category_filtered)
+    total_all = len(df_all_insts)
     selected_count = len(st.session_state["checked_inst_ids"])
 
     popover_title = (
-        f"📋 Select Institutes ({selected_count}/{MAX_SELECTED_INSTITUTES} selected)"
+        f"📋 Select Organizations ({selected_count}/{MAX_SELECTED_INSTITUTES} selected)"
         if selected_count > 0
-        else "📋 Select Indian Institutes (Max 10)"
+        else "📋 Select Organizations (Max 10)"
     )
 
     with st.popover(popover_title, use_container_width=True):
         st.caption(
-            f"All **{total_available:,}** Indian institutes with ≥1 paper in OpenAlex (A → Z). Check up to **{MAX_SELECTED_INSTITUTES}**."
+            f"Showing **{total_in_category:,}** organizations in selected category (A → Z). Check up to **{MAX_SELECTED_INSTITUTES}**."
         )
 
         col_f1, col_f2 = st.columns([3, 1])
         with col_f1:
             quick_filter = st.text_input(
                 "Filter A–Z list",
-                placeholder="Type institute or city...",
+                placeholder="Type institute, company, or city...",
                 label_visibility="collapsed",
                 key="inst_popover_filter",
             )
@@ -429,14 +458,15 @@ with st.sidebar:
                 st.rerun()
 
         if selected_count >= MAX_SELECTED_INSTITUTES:
-            st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} institutes selected. Uncheck one to add another.")
+            st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} organizations selected. Uncheck one to add another.")
 
         if quick_filter.strip():
-            mask = df_all_insts["label"].str.contains(quick_filter.strip(), case=False, na=False)
-            view_df = df_all_insts[mask].copy()
+            mask = df_category_filtered["label"].str.contains(quick_filter.strip(), case=False, na=False)
+            view_df = df_category_filtered[mask].copy()
         else:
-            view_df = df_all_insts.copy()
+            view_df = df_category_filtered.copy()
 
+        # Keep already-checked organizations pinned at the top even if user switches category filter
         checked_set = set(st.session_state["checked_inst_ids"])
         if checked_set:
             checked_rows = df_all_insts[df_all_insts["id"].isin(checked_set)]
@@ -448,7 +478,7 @@ with st.sidebar:
         editor_df = pd.DataFrame(
             {
                 "Select": display_df["id"].isin(checked_set),
-                "Institute (A–Z)": display_df["label"],
+                "Organization (A–Z)": display_df["label"],
                 "Works": display_df["works_count"],
                 "id": display_df["id"],
             }
@@ -459,17 +489,17 @@ with st.sidebar:
             hide_index=True,
             use_container_width=True,
             height=360,
-            disabled=["Institute (A–Z)", "Works", "id"],
-            column_order=["Select", "Institute (A–Z)", "Works"],
+            disabled=["Organization (A–Z)", "Works", "id"],
+            column_order=["Select", "Organization (A–Z)", "Works"],
             column_config={
                 "Select": st.column_config.CheckboxColumn(
                     "✓",
-                    help="Check up to 10 institutes",
+                    help="Check up to 10 organizations",
                     default=False,
                     width="small",
                 ),
-                "Institute (A–Z)": st.column_config.TextColumn(
-                    "Institute (Alphabetical)",
+                "Organization (A–Z)": st.column_config.TextColumn(
+                    "Organization (Alphabetical)",
                     width="large",
                 ),
                 "Works": st.column_config.NumberColumn(
@@ -483,7 +513,7 @@ with st.sidebar:
 
         newly_checked_ids = edited_df.loc[edited_df["Select"], "id"].tolist()
         if len(newly_checked_ids) > MAX_SELECTED_INSTITUTES:
-            st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} institutes allowed.", icon="⚠️")
+            st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} organizations allowed.", icon="⚠️")
             st.rerun()
         elif set(newly_checked_ids) != checked_set:
             ordered_updated = [i for i in st.session_state["checked_inst_ids"] if i in newly_checked_ids]
@@ -495,9 +525,9 @@ with st.sidebar:
 
     col_meta1, col_meta2 = st.columns([2.2, 1])
     with col_meta1:
-        st.caption(f"📚 **{total_available:,}** active Indian institutes (A–Z)")
+        st.caption(f"📚 **{total_in_category:,}** in category ({total_all:,} total in India)")
     with col_meta2:
-        if st.button("🔄 Refresh", help="Pull latest institutes from OpenAlex", use_container_width=True):
+        if st.button("🔄 Refresh", help="Pull latest organizations from OpenAlex", use_container_width=True):
             fetch_all_active_indian_institutions.clear()
             st.rerun()
 
@@ -537,11 +567,11 @@ with st.sidebar:
 # MAIN DASHBOARD HEADER & EMPTY-STATE PROMPT
 # -----------------------------------------------------------------------------
 st.markdown(
-    '<div class="main-header">📊 Indian Institutional Research Intelligence Portal</div>',
+    '<div class="main-header">📊 Indian Institutional & Corporate Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-header">High-speed benchmarking across all active Indian institutes in OpenAlex (A–Z), subject-level share, and Top-50 researcher analytics</div>',
+    '<div class="sub-header">High-speed benchmarking across Indian universities, corporate R&D labs, and national institutes (A–Z)</div>',
     unsafe_allow_html=True,
 )
 
@@ -549,7 +579,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        "👈 Open **Select Indian Institutes (Max 10)** in the left sidebar and tick checkboxes for 1 to 10 institutes to generate their comparative charts, subject breakdown, and Top-50 researchers."
+        "👈 Choose an **Organization Category** (or keep All Organizations) in the left sidebar, open **Select Organizations (Max 10)**, and tick checkboxes for 1 to 10 organizations to generate comparative charts, subject breakdowns, and Top-50 researchers."
     )
     st.stop()
 
@@ -560,6 +590,7 @@ ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
 selected_names = []
 selected_ids = {}
 short_axis_map = {}
+type_map = {}
 seen_short_names = set()
 
 for iid in ordered_ids:
@@ -571,12 +602,13 @@ for iid in ordered_ids:
     selected_names.append(full_n)
     selected_ids[full_n] = iid
     short_axis_map[full_n] = compact_axis_name(full_n)
+    type_map[full_n] = meta["type_label"]
 
 top_ctrl1, top_ctrl2 = st.columns([1.4, 1.6])
 with top_ctrl1:
     if len(selected_names) > 1:
         target_short = st.selectbox(
-            "🎯 Highlighted Focus Institute (for Share % & Peer Comparison):",
+            "🎯 Highlighted Focus Organization (for Share % & Peer Comparison):",
             options=selected_names,
             index=0,
         )
@@ -595,7 +627,7 @@ with top_ctrl2:
     )
 
 # -----------------------------------------------------------------------------
-# PARALLEL CORE DATA FETCHING (FAST FOR UP TO 10 INSTITUTES)
+# PARALLEL CORE DATA FETCHING (FAST FOR UP TO 10 ORGANIZATIONS)
 # -----------------------------------------------------------------------------
 def _fetch_core_bundle(clean_name: str, iid: str):
     details = fetch_institution_details(iid, current_api_key)
@@ -604,7 +636,7 @@ def _fetch_core_bundle(clean_name: str, iid: str):
     return clean_name, iid, details, df_yr, oa_dict
 
 
-with st.spinner(f"Loading metrics across {len(selected_names)} institute(s)..."):
+with st.spinner(f"Loading metrics across {len(selected_names)} organization(s)..."):
     core_results = {}
     with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
         futures = [
@@ -643,7 +675,8 @@ for clean_name in selected_names:
 
     summary_rows.append(
         {
-            "Institute": clean_name,
+            "Organization": clean_name,
+            "Category": type_map[clean_name],
             "ShortName": short_axis_map[clean_name],
             "OpenAlex ID": iid,
             "Period Works": period_works,
@@ -651,7 +684,7 @@ for clean_name in selected_names:
             "OA Share (%)": oa_pct,
             "All-Time Works": int(details.get("works_count") or 0),
             "All-Time Citations": int(details.get("cited_by_count") or 0),
-            "Institute h-index": int(stats.get("h_index") or 0),
+            "h-index": int(stats.get("h_index") or 0),
             "2-Yr Mean Citedness": round(float(stats.get("2yr_mean_citedness") or 0.0), 2),
         }
     )
@@ -661,10 +694,10 @@ df_all_years = pd.concat(yearly_frames, ignore_index=True) if yearly_frames else
 df_oa = pd.DataFrame(oa_rows)
 
 total_group_works = int(df_summary["Period Works"].sum())
-target_row = df_summary[df_summary["Institute"] == target_short].iloc[0]
+target_row = df_summary[df_summary["Organization"] == target_short].iloc[0]
 target_works = int(target_row["Period Works"])
 target_share_pct = round((target_works / total_group_works * 100), 1) if total_group_works > 0 else 0.0
-peer_only = df_summary[df_summary["Institute"] != target_short]
+peer_only = df_summary[df_summary["Organization"] != target_short]
 peer_avg_works = int(peer_only["Period Works"].mean()) if not peer_only.empty else target_works
 delta_vs_peer = (
     round(((target_works - peer_avg_works) / peer_avg_works * 100), 1)
@@ -679,10 +712,10 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric(
     label=f"📄 {short_axis_map[target_short]} ({year_range[0]}–{year_range[1]})",
     value=f"{target_works:,}",
-    delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else "Single Institute View",
+    delta=f"{delta_vs_peer:+.1f}% vs. Peer Avg" if not peer_only.empty else f"{target_row['Category']} Sector",
 )
 k2.metric(
-    label=f"🥧 Share Across {len(selected_names)} Institute(s)",
+    label=f"🥧 Share Across {len(selected_names)} Org(s)",
     value=f"{target_share_pct}%",
     delta=f"Out of {total_group_works:,} total papers",
     delta_color="off",
@@ -694,8 +727,8 @@ k3.metric(
     delta_color="normal",
 )
 k4.metric(
-    label="🏆 Institutional h-index / 2-Yr Impact",
-    value=f"{target_row['Institute h-index']}",
+    label="🏆 Organizational h-index / 2-Yr Impact",
+    value=f"{target_row['h-index']}",
     delta=f"{target_row['2-Yr Mean Citedness']} cites/paper (2-yr)",
     delta_color="off",
 )
@@ -703,7 +736,7 @@ k4.metric(
 st.divider()
 
 # =============================================================================
-# VIEW 1: EXECUTIVE SHARE & TRENDS (OPTIMIZED FOR UP TO 10 SERIES)
+# VIEW 1: EXECUTIVE SHARE & TRENDS
 # =============================================================================
 if active_view == "📈 Executive Share & Trends":
     c_left, c_right = st.columns([1.05, 1.35])
@@ -711,21 +744,21 @@ if active_view == "📈 Executive Share & Trends":
     with c_left:
         st.subheader("🥧 Share of Research Output")
         if total_group_works > 0:
-            pull_values = [0.07 if inst == target_short else 0.0 for inst in df_summary["Institute"]]
+            pull_values = [0.07 if inst == target_short else 0.0 for inst in df_summary["Organization"]]
             fig_pie = px.pie(
                 df_summary,
                 names="ShortName",
                 values="Period Works",
                 hole=0.42,
                 color_discrete_sequence=CHART_COLORS,
-                custom_data=["Institute"],
+                custom_data=["Organization", "Category"],
             )
             fig_pie.update_traces(
                 pull=pull_values,
                 textposition="inside",
                 textinfo="percent",
                 insidetextorientation="horizontal",
-                hovertemplate="<b>%{customdata[0]}</b><br>Publications: %{value:,}<br>Share: %{percent}<extra></extra>",
+                hovertemplate="<b>%{customdata[0]}</b> (%{customdata[1]})<br>Publications: %{value:,}<br>Share: %{percent}<extra></extra>",
             )
             fig_pie.update_layout(
                 uniformtext_minsize=10,
@@ -834,10 +867,10 @@ if active_view == "📈 Executive Share & Trends":
 
 
 # =============================================================================
-# VIEW 2: SUBJECT-WISE COMPARATIVE (PARALLEL FETCH + HEATMAP / BAR TOGGLE)
+# VIEW 2: SUBJECT-WISE COMPARATIVE
 # =============================================================================
 elif active_view == "🔬 Subject-Wise Comparative":
-    st.subheader("🔬 Broad Academic Field Comparison")
+    st.subheader("🔬 Broad Academic & R&D Field Comparison")
 
     def _fetch_field(clean_name: str, iid: str):
         df_sub = fetch_subject_breakdown(
@@ -855,7 +888,7 @@ elif active_view == "🔬 Subject-Wise Comparative":
         return df_sub
 
     subject_frames = []
-    with st.spinner("Loading subject breakdown across selected institutes..."):
+    with st.spinner("Loading subject breakdown across selected organizations..."):
         with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
             futures = [pool.submit(_fetch_field, cn, iid) for cn, iid in selected_ids.items()]
             for fut in as_completed(futures):
@@ -875,13 +908,12 @@ elif active_view == "🔬 Subject-Wise Comparative":
         )
         df_top_fields = df_fields_all[df_fields_all["Subject"].isin(top_field_names)]
 
-        # Offer Heatmap (ideal for 6-10 institutes) alongside Grouped Bar Chart
         default_chart_idx = 0 if len(selected_names) >= 5 else 1
         chart_style = st.radio(
             "Chart Style:",
             options=[
-                "🟩 Comparative Matrix Heatmap (Best for 5–10 Institutes)",
-                "📊 Grouped Bar Chart (Best for 2–4 Institutes)",
+                "🟩 Comparative Matrix Heatmap (Best for 5–10 Organizations)",
+                "📊 Grouped Bar Chart (Best for 2–4 Organizations)",
             ],
             index=default_chart_idx,
             horizontal=True,
@@ -902,7 +934,7 @@ elif active_view == "🔬 Subject-Wise Comparative":
                 text_auto=",",
                 aspect="auto",
                 color_continuous_scale="Blues",
-                labels=dict(x="Institute", y="Academic Field", color="Publications"),
+                labels=dict(x="Organization", y="Research Field", color="Publications"),
             )
             fig_hm.update_layout(
                 height=500,
@@ -1072,7 +1104,7 @@ elif active_view == "🔬 Subject-Wise Comparative":
 
 
 # =============================================================================
-# VIEW 3: TOP 50 RESEARCHERS (PER INSTITUTE)
+# VIEW 3: TOP 50 RESEARCHERS (PER ORGANIZATION)
 # =============================================================================
 elif active_view == "🎓 Top 50 Researchers":
     st.subheader("🎓 Top 50 Affiliated Researchers Leaderboard")
@@ -1080,7 +1112,7 @@ elif active_view == "🎓 Top 50 Researchers":
 
     with a_col1:
         author_inst_clean = st.selectbox(
-            "Select Institute to View Top 50 Authors:",
+            "Select Organization to View Top 50 Authors:",
             options=selected_names,
             index=0,
         )
@@ -1100,7 +1132,6 @@ elif active_view == "🎓 Top 50 Researchers":
         }[rank_by]
 
     with a_col3:
-        # Fetch field list only for this single institute if needed for filtering
         df_single_fields = fetch_subject_breakdown(
             selected_ids[author_inst_clean],
             year_range,
@@ -1176,4 +1207,4 @@ elif active_view == "🎓 Top 50 Researchers":
             mime="text/csv",
         )
     else:
-        st.info("No authors found for this institution and subject combination.")
+        st.info("No authors found for this organization and subject combination.")
