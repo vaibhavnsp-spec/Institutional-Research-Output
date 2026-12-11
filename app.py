@@ -1,6 +1,5 @@
 import os
 import re
-import json
 import html
 import time
 import math
@@ -488,7 +487,7 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 
 
 # -----------------------------------------------------------------------------
-# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (WITH EMBEDDED PLOTLY CHARTS)
+# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (CHARTS + SCORECARD ONLY)
 # -----------------------------------------------------------------------------
 def build_executive_visit_report_html(
     selected_names: list,
@@ -497,13 +496,12 @@ def build_executive_visit_report_html(
     df_all_years: pd.DataFrame,
     df_oa: pd.DataFrame,
     df_fields_all: pd.DataFrame,
-    df_authors_report: pd.DataFrame,
     year_range: tuple,
     total_group_works: int,
     prepared_by: str = "Institutional Outreach & Research Intelligence Team",
     visit_purpose: str = "Executive Research Benchmarking & Institutional Engagement Briefing",
 ) -> str:
-    """Builds an executive print-ready HTML/PDF briefing report with embedded Plotly charts and all selected organizations."""
+    """Builds an executive print-ready HTML/PDF briefing report with embedded Plotly charts and peer scorecard."""
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
     num_orgs = len(selected_names)
@@ -588,9 +586,8 @@ def build_executive_visit_report_html(
     )
 
     # -------------------------------------------------------------------------
-    # BUILD EMBEDDED PLOTLY CHARTS (JSON SPECS RENDERED IN BROWSER & PDF)
+    # BUILD EMBEDDED PLOTLY CHARTS
     # -------------------------------------------------------------------------
-    # Chart 1: Peer Cohort Share Donut Chart
     fig_pie = px.pie(
         ranked_summary,
         names="ShortName",
@@ -616,7 +613,6 @@ def build_executive_visit_report_html(
     )
     pie_json = fig_pie.to_json()
 
-    # Chart 2: Year-over-Year Trajectory Line Graph
     if not df_all_years.empty:
         num_years = year_range[1] - year_range[0] + 1
         fig_line = px.line(
@@ -641,7 +637,6 @@ def build_executive_visit_report_html(
         fig_line = px.line(title="No yearly data available")
     line_json = fig_line.to_json()
 
-    # Chart 3: Open Access vs Subscription Mix Stacked Bar Chart
     df_oa_melt = df_oa.melt(
         id_vars=["ShortName"],
         value_vars=["Open Access", "Closed / Toll Access"],
@@ -668,7 +663,6 @@ def build_executive_visit_report_html(
     )
     oa_json = fig_oa.to_json()
 
-    # Chart 4: Top Research Subjects Bar Chart (Grouped across cohort if >1, or Focus Org top 10)
     if not df_fields_all.empty:
         top8_subjects = (
             df_fields_all.groupby("Subject")["Works"]
@@ -700,7 +694,6 @@ def build_executive_visit_report_html(
         fig_subj = px.bar(title="No subject data available")
     subj_json = fig_subj.to_json()
 
-    # Scorecard table rows
     scorecard_rows_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
@@ -721,33 +714,6 @@ def build_executive_visit_report_html(
             <td style="text-align:right;">{r['2-Yr Mean Citedness']}</td>
         </tr>
         """
-
-    # Key Researchers table rows
-    author_rows_html = ""
-    if not df_authors_report.empty:
-        for _, ar in df_authors_report.iterrows():
-            email_val = str(ar.get("Email (from Publications)", "—"))
-            email_cell = (
-                f'<a href="mailto:{esc(email_val)}" style="color:#1D4ED8;text-decoration:none;">{esc(email_val)}</a>'
-                if "@" in email_val
-                else "—"
-            )
-            org_col_html = f"<td>{esc(str(ar['Organization']))}</td>" if "Organization" in ar else ""
-            author_rows_html += f"""
-            <tr>
-                <td style="text-align:center;">{int(ar['Rank'])}</td>
-                <td><strong>{esc(str(ar['Author Name']))}</strong></td>
-                {org_col_html}
-                <td>{email_cell}</td>
-                <td style="text-align:center;"><strong>{int(ar['h-index'])}</strong></td>
-                <td style="text-align:right;">{int(ar['Total Citations']):,}</td>
-                <td>{esc(str(ar['Top Research Topics']))}</td>
-            </tr>
-            """
-    else:
-        author_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No author records available.</td></tr>'
-
-    author_org_th = "<th>Organization</th>" if "Organization" in df_authors_report.columns else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -950,7 +916,6 @@ def build_executive_visit_report_html(
     body {{ background: #FFFFFF; padding: 0; }}
     .print-toolbar {{ display: none !important; }}
     .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
-    .page-break {{ page-break-before: always; }}
     .chart-card {{ break-inside: avoid; }}
   }}
 </style>
@@ -1025,7 +990,6 @@ def build_executive_visit_report_html(
         </div>
       </div>
 
-      <div class="page-break"></div>
       <h2 class="sec-head">📋 Complete Peer Scorecard Comparison ({year_range[0]}–{year_range[1]})</h2>
       <table>
         <thead>
@@ -1042,24 +1006,6 @@ def build_executive_visit_report_html(
         </thead>
         <tbody>
           {scorecard_rows_html}
-        </tbody>
-      </table>
-
-      <h2 class="sec-head">🎓 Key High-Impact Researchers & Contacts</h2>
-      <table>
-        <thead>
-          <tr>
-            <th style="text-align:center;width:45px;">Rank</th>
-            <th>Researcher Name</th>
-            {author_org_th}
-            <th>Corresponding Email</th>
-            <th style="text-align:center;width:65px;">h-index</th>
-            <th style="text-align:right;width:85px;">Citations</th>
-            <th>Primary Research Domains</th>
-          </tr>
-        </thead>
-        <tbody>
-          {author_rows_html}
         </tbody>
       </table>
 
@@ -1087,9 +1033,34 @@ def build_executive_visit_report_html(
 
 
 # -----------------------------------------------------------------------------
-# SESSION STATE FOR CHECKBOX SELECTION (MAX 10)
+# SESSION STATE & CALLBACKS FOR CHECKBOX SELECTION (MAX 10)
 # -----------------------------------------------------------------------------
 if "checked_inst_ids" not in st.session_state:
+    st.session_state["checked_inst_ids"] = []
+
+
+def toggle_institute_checkbox(inst_id: str):
+    """Callback triggered when an individual ID-bound checkbox changes."""
+    is_now_checked = st.session_state.get(f"chk_{inst_id}", False)
+    current_list = list(st.session_state["checked_inst_ids"])
+
+    if is_now_checked:
+        if inst_id not in current_list:
+            if len(current_list) >= MAX_SELECTED_INSTITUTES:
+                st.session_state[f"chk_{inst_id}"] = False
+                st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} organizations allowed.", icon="⚠️")
+            else:
+                current_list.append(inst_id)
+                st.session_state["checked_inst_ids"] = current_list
+    else:
+        if inst_id in current_list:
+            current_list.remove(inst_id)
+            st.session_state["checked_inst_ids"] = current_list
+
+
+def clear_all_selections():
+    for iid in st.session_state["checked_inst_ids"]:
+        st.session_state[f"chk_{iid}"] = False
     st.session_state["checked_inst_ids"] = []
 
 
@@ -1128,7 +1099,7 @@ with st.sidebar:
 
     with st.popover(popover_title, use_container_width=True):
         st.caption(
-            f"Showing **{total_in_category:,}** organizations in selected category (A → Z). Check up to **{MAX_SELECTED_INSTITUTES}**."
+            f"Showing **{total_in_category:,}** organizations in category (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
         )
 
         col_f1, col_f2 = st.columns([3, 1])
@@ -1140,74 +1111,61 @@ with st.sidebar:
                 key="inst_popover_filter",
             )
         with col_f2:
-            if st.button("Clear", use_container_width=True):
-                st.session_state["checked_inst_ids"] = []
-                st.rerun()
+            st.button("Clear", use_container_width=True, on_click=clear_all_selections)
 
         if selected_count >= MAX_SELECTED_INSTITUTES:
             st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} organizations selected. Uncheck one to add another.")
 
+        checked_set = set(st.session_state["checked_inst_ids"])
+
+        # Show currently selected items at the top with quick uncheck
+        if checked_set and not df_all_insts.empty:
+            st.markdown("**Selected Organizations:**")
+            checked_df = df_all_insts[df_all_insts["id"].isin(checked_set)]
+            # Preserve selection order
+            id_to_row = checked_df.set_index("id").to_dict(orient="index")
+            for iid in st.session_state["checked_inst_ids"]:
+                if iid in id_to_row:
+                    r = id_to_row[iid]
+                    st.checkbox(
+                        f"{r['label']} ({r['works_count']:,} papers)",
+                        value=True,
+                        key=f"chk_{iid}",
+                        on_change=toggle_institute_checkbox,
+                        args=(iid,),
+                    )
+            st.divider()
+
+        # Filter remaining A-Z list
         if quick_filter.strip():
             mask = df_category_filtered["label"].str.contains(quick_filter.strip(), case=False, na=False)
-            view_df = df_category_filtered[mask].copy()
+            view_df = df_category_filtered[mask]
         else:
-            view_df = df_category_filtered.copy()
+            view_df = df_category_filtered
 
-        checked_set = set(st.session_state["checked_inst_ids"])
-        if checked_set:
-            checked_rows = df_all_insts[df_all_insts["id"].isin(checked_set)]
-            unchecked_rows = view_df[~view_df["id"].isin(checked_set)]
-            display_df = pd.concat([checked_rows, unchecked_rows], ignore_index=True)
-        else:
-            display_df = view_df.reset_index(drop=True)
+        unchecked_df = view_df[~view_df["id"].isin(checked_set)]
 
-        editor_df = pd.DataFrame(
-            {
-                "Select": display_df["id"].isin(checked_set),
-                "Organization (A–Z)": display_df["label"],
-                "Works": display_df["works_count"],
-                "id": display_df["id"],
-            }
-        )
+        # Cap rendered DOM checkboxes to 250 at a time for instant responsiveness; typing narrows immediately
+        max_render = 250
+        render_df = unchecked_df.head(max_render)
 
-        edited_df = st.data_editor(
-            editor_df,
-            hide_index=True,
-            use_container_width=True,
-            height=360,
-            disabled=["Organization (A–Z)", "Works", "id"],
-            column_order=["Select", "Organization (A–Z)", "Works"],
-            column_config={
-                "Select": st.column_config.CheckboxColumn(
-                    "✓",
-                    help="Check up to 10 organizations",
-                    default=False,
-                    width="small",
-                ),
-                "Organization (A–Z)": st.column_config.TextColumn(
-                    "Organization (Alphabetical)",
-                    width="large",
-                ),
-                "Works": st.column_config.NumberColumn(
-                    "Papers",
-                    format="%d",
-                    width="small",
-                ),
-            },
-            key="inst_checkbox_editor",
-        )
+        if len(unchecked_df) > max_render:
+            st.caption(
+                f"Showing first {max_render} of {len(unchecked_df):,} matches alphabetically. Type in the search box above to jump to any name."
+            )
 
-        newly_checked_ids = edited_df.loc[edited_df["Select"], "id"].tolist()
-        if len(newly_checked_ids) > MAX_SELECTED_INSTITUTES:
-            st.toast(f"Limit reached: Maximum {MAX_SELECTED_INSTITUTES} organizations allowed.", icon="⚠️")
-            st.rerun()
-        elif set(newly_checked_ids) != checked_set:
-            ordered_updated = [i for i in st.session_state["checked_inst_ids"] if i in newly_checked_ids]
-            for i in newly_checked_ids:
-                if i not in ordered_updated:
-                    ordered_updated.append(i)
-            st.session_state["checked_inst_ids"] = ordered_updated
-            st.rerun()
+        with st.container(height=320, border=True):
+            if render_df.empty:
+                st.caption("No matching organizations found.")
+            else:
+                for row in render_df.itertuples(index=False):
+                    st.checkbox(
+                        f"{row.label} ({row.works_count:,})",
+                        value=False,
+                        key=f"chk_{row.id}",
+                        on_change=toggle_institute_checkbox,
+                        args=(row.id,),
+                    )
 
     col_meta1, col_meta2 = st.columns([2.2, 1])
     with col_meta1:
@@ -1938,15 +1896,15 @@ elif active_view == "🎓 Top Researchers Directory":
 
 
 # =============================================================================
-# VIEW 4: EXECUTIVE SALES VISIT BRIEFING REPORT (PRINTABLE / PDF DOSSIER)
+# VIEW 4: EXECUTIVE SALES VISIT BRIEFING REPORT (CHARTS + SCORECARD ONLY)
 # =============================================================================
 elif active_view == "📄 Sales Visit Briefing Report":
     st.subheader("📄 Executive Campus / Client Visit Briefing Dossier")
     st.caption(
-        "Includes all selected organizations in the header, 4 embedded interactive/printable charts (Cohort Share Donut, YoY Trend Line, Open Access Mix, and Top Research Fields), executive talking points, and key researchers with emails."
+        "Includes all selected organizations in the header, 4 embedded interactive/printable charts (Cohort Share Donut, YoY Trend Line, Open Access Mix, and Top Research Fields), executive talking points, and the comparative peer scorecard."
     )
 
-    rep_col1, rep_col2, rep_col3 = st.columns([1.1, 1.1, 1.0])
+    rep_col1, rep_col2 = st.columns(2)
     with rep_col1:
         prepared_by_input = st.text_input(
             "Prepared By (Your Name / Organization):",
@@ -1956,14 +1914,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
         visit_purpose_input = st.text_input(
             "Meeting / Visit Subtitle:",
             value="Executive Research Benchmarking & Institutional Engagement Briefing",
-        )
-    with rep_col3:
-        author_scope = st.selectbox(
-            "Researchers Table Scope:",
-            options=[
-                f"Top 15 at Focus Org ({short_axis_map[target_short]})",
-                "Top 5 per Selected Organization",
-            ],
         )
 
     def _fetch_field_for_rep(clean_name: str, iid: str):
@@ -1981,8 +1931,7 @@ elif active_view == "📄 Sales Visit Briefing Report":
             df_sub["ShortName"] = short_axis_map[clean_name]
         return df_sub
 
-    with st.spinner("Compiling full multi-organization charts & researcher contacts for report..."):
-        # Fetch subject breakdowns for ALL selected organizations in parallel
+    with st.spinner("Compiling multi-organization charts & executive briefing..."):
         rep_subject_frames = []
         with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
             futures = [pool.submit(_fetch_field_for_rep, cn, iid) for cn, iid in selected_ids.items()]
@@ -1992,33 +1941,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
                     rep_subject_frames.append(res_df)
         df_rep_fields_all = pd.concat(rep_subject_frames, ignore_index=True) if rep_subject_frames else pd.DataFrame()
 
-        # Fetch authors based on user's chosen scope
-        if author_scope.startswith("Top 15"):
-            df_rep_authors = fetch_top_authors(
-                selected_ids[target_short],
-                inst_display_name=target_short,
-                sort_metric="summary_stats.h_index:desc",
-                limit=15,
-                extract_emails=True,
-                api_key_str=current_api_key,
-            )
-        else:
-            all_org_author_frames = []
-            for cn in selected_names:
-                df_a = fetch_top_authors(
-                    selected_ids[cn],
-                    inst_display_name=cn,
-                    sort_metric="summary_stats.h_index:desc",
-                    limit=5,
-                    extract_emails=True,
-                    api_key_str=current_api_key,
-                )
-                if not df_a.empty:
-                    df_a = df_a.copy()
-                    df_a.insert(2, "Organization", short_axis_map[cn])
-                    all_org_author_frames.append(df_a)
-            df_rep_authors = pd.concat(all_org_author_frames, ignore_index=True) if all_org_author_frames else pd.DataFrame()
-
         report_html_str = build_executive_visit_report_html(
             selected_names=selected_names,
             target_org=target_short,
@@ -2026,7 +1948,6 @@ elif active_view == "📄 Sales Visit Briefing Report":
             df_all_years=df_all_years,
             df_oa=df_oa,
             df_fields_all=df_rep_fields_all,
-            df_authors_report=df_rep_authors,
             year_range=year_range,
             total_group_works=total_group_works,
             prepared_by=prepared_by_input.strip() or "Research Intelligence Team",
