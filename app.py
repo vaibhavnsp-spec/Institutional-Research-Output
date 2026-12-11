@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import html
 import time
 import math
@@ -487,22 +488,25 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 
 
 # -----------------------------------------------------------------------------
-# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (PRINT-READY HTML / PDF)
+# EXECUTIVE SALES VISIT BRIEFING REPORT GENERATOR (WITH EMBEDDED PLOTLY CHARTS)
 # -----------------------------------------------------------------------------
 def build_executive_visit_report_html(
+    selected_names: list,
     target_org: str,
     df_summary: pd.DataFrame,
     df_all_years: pd.DataFrame,
-    df_target_fields: pd.DataFrame,
-    df_top15_authors: pd.DataFrame,
+    df_oa: pd.DataFrame,
+    df_fields_all: pd.DataFrame,
+    df_authors_report: pd.DataFrame,
     year_range: tuple,
     total_group_works: int,
     prepared_by: str = "Institutional Outreach & Research Intelligence Team",
-    visit_purpose: str = "Executive Research Benchmarking & Academic Engagement Briefing",
+    visit_purpose: str = "Executive Research Benchmarking & Institutional Engagement Briefing",
 ) -> str:
-    """Builds a self-contained, executive print-ready HTML/PDF briefing report for campus visits."""
+    """Builds an executive print-ready HTML/PDF briefing report with embedded Plotly charts and all selected organizations."""
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
+    num_orgs = len(selected_names)
 
     target_row = df_summary[df_summary["Organization"] == target_org].iloc[0]
     target_works = int(target_row["Period Works"])
@@ -514,15 +518,27 @@ def build_executive_visit_report_html(
 
     ranked_summary = df_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
     target_rank = int(ranked_summary[ranked_summary["Organization"] == target_org].index[0]) + 1
-    num_peers = len(ranked_summary)
 
-    # Calculate growth trajectory for target org (excluding incomplete current year if needed)
+    # Header Title & Badges: Show ALL selected organizations when > 1
+    if num_orgs == 1:
+        hero_title = esc(target_org)
+        hero_badges_html = f'<span class="org-pill focus-org">{esc(target_org)} ({esc(target_cat)})</span>'
+    else:
+        hero_title = f"Comparative Research Intelligence Briefing ({num_orgs} Organizations)"
+        pills = []
+        for org_n in selected_names:
+            is_focus = org_n == target_org
+            cls = "org-pill focus-org" if is_focus else "org-pill"
+            star = "★ Focus: " if is_focus else ""
+            pills.append(f'<span class="{cls}">{star}{esc(org_n)}</span>')
+        hero_badges_html = "".join(pills)
+
+    # Dynamic talking points
     df_t_yr = df_all_years[df_all_years["Institute"] == target_org].sort_values("Year")
     growth_insight = "Steady scholarly output maintained across the selected evaluation period."
     if len(df_t_yr) >= 2:
         first_yr = int(df_t_yr.iloc[0]["Year"])
         first_cnt = int(df_t_yr.iloc[0]["Works"])
-        # Use penultimate year if latest year is current year (partial)
         last_idx = -2 if (int(df_t_yr.iloc[-1]["Year"]) == datetime.now().year and len(df_t_yr) >= 3) else -1
         last_yr = int(df_t_yr.iloc[last_idx]["Year"])
         last_cnt = int(df_t_yr.iloc[last_idx]["Works"])
@@ -530,9 +546,15 @@ def build_executive_visit_report_html(
             pct_chg = round(((last_cnt - first_cnt) / first_cnt) * 100, 1)
             direction = "expanded" if pct_chg >= 0 else "shifted"
             growth_insight = (
-                f"Annual research output {direction} by <strong>{pct_chg:+.1f}%</strong> "
+                f"<strong>{esc(target_org)}</strong> annual output {direction} by <strong>{pct_chg:+.1f}%</strong> "
                 f"(from {first_cnt:,} works in {first_yr} to {last_cnt:,} works in {last_yr})."
             )
+
+    df_target_fields = (
+        df_fields_all[df_fields_all["Institute"] == target_org].sort_values("Works", ascending=False)
+        if not df_fields_all.empty
+        else pd.DataFrame()
+    )
 
     top_domain_insight = "Multi-disciplinary research portfolio across core science and engineering fields."
     if not df_target_fields.empty and target_works > 0:
@@ -545,93 +567,138 @@ def build_executive_visit_report_html(
             sec_f = df_target_fields.iloc[1]
             second_f_txt = f", followed by <strong>{esc(str(sec_f['Subject']))}</strong> ({int(sec_f['Works']):,} works)"
         top_domain_insight = (
-            f"Primary research stronghold is <strong>{esc(top_f_name)}</strong> "
-            f"({top_f_cnt:,} publications, accounting for <strong>{top_f_share}%</strong> of total output){second_f_txt}."
+            f"Primary research stronghold at {esc(target_org)} is <strong>{esc(top_f_name)}</strong> "
+            f"({top_f_cnt:,} publications, <strong>{top_f_share}%</strong> of output){second_f_txt}."
         )
 
     oa_insight = (
-        f"<strong>{target_oa_pct}%</strong> of recent publications are Open Access—demonstrating strong global visibility "
-        "and high researcher engagement with high-impact international journals."
+        f"<strong>{target_oa_pct}%</strong> of {esc(target_org)} publications are Open Access—indicating high global visibility "
+        "and strong faculty engagement with international publishing."
         if target_oa_pct >= 35.0
-        else f"<strong>{target_oa_pct}%</strong> of recent output is Open Access, leaving <strong>{round(100 - target_oa_pct, 1)}%</strong> "
-        "published in subscription/hybrid venues where institutional library access directly drives faculty productivity."
+        else f"<strong>{target_oa_pct}%</strong> of {esc(target_org)} output is Open Access, while <strong>{round(100 - target_oa_pct, 1)}%</strong> "
+        "is published in subscription/hybrid journals where library access directly supports faculty output."
     )
 
     peer_insight = (
-        f"Ranks <strong>#{target_rank} of {num_peers}</strong> selected peer organizations with "
-        f"<strong>{target_share}%</strong> share of the cohort's combined {total_group_works:,} publications."
-        if num_peers > 1
+        f"<strong>{esc(target_org)}</strong> ranks <strong>#{target_rank} of {num_orgs}</strong> selected organizations with "
+        f"<strong>{target_share}%</strong> share of the cohort's combined <strong>{total_group_works:,}</strong> publications."
+        if num_orgs > 1
         else f"Generated <strong>{target_works:,}</strong> indexed publications during {year_range[0]}–{year_range[1]} "
         f"with an institutional <em>h</em>-index of <strong>{target_h}</strong>."
     )
 
-    # Build clean SVG horizontal bar chart for Peer Comparison
-    max_peer_works = max(int(ranked_summary["Period Works"].max()), 1)
-    peer_bars_html = ""
-    for idx, r in ranked_summary.iterrows():
-        org_n = str(r["Organization"])
-        w_cnt = int(r["Period Works"])
-        share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
-        bar_w = max(int((w_cnt / max_peer_works) * 100), 2)
-        is_target = org_n == target_org
-        row_bg = "#EFF6FF" if is_target else "#FFFFFF"
-        bar_color = "#1D4ED8" if is_target else "#94A3B8"
-        badge = '<span class="focus-pill">FOCUS</span>' if is_target else ""
-        peer_bars_html += f"""
-        <div class="bar-row" style="background:{row_bg};">
-            <div class="bar-label"><strong>#{idx+1}</strong> {esc(org_n)} {badge}</div>
-            <div class="bar-track">
-                <div class="bar-fill" style="width:{bar_w}%; background:{bar_color};"></div>
-            </div>
-            <div class="bar-val"><strong>{w_cnt:,}</strong> <span>({share_p}%)</span></div>
-        </div>
-        """
+    # -------------------------------------------------------------------------
+    # BUILD EMBEDDED PLOTLY CHARTS (JSON SPECS RENDERED IN BROWSER & PDF)
+    # -------------------------------------------------------------------------
+    # Chart 1: Peer Cohort Share Donut Chart
+    fig_pie = px.pie(
+        ranked_summary,
+        names="ShortName",
+        values="Period Works",
+        hole=0.42,
+        color_discrete_sequence=CHART_COLORS,
+    )
+    pull_vals = [0.07 if org == target_org else 0.0 for org in ranked_summary["Organization"]]
+    fig_pie.update_traces(
+        pull=pull_vals,
+        textposition="inside",
+        textinfo="percent",
+        insidetextorientation="horizontal",
+    )
+    fig_pie.update_layout(
+        uniformtext_minsize=9,
+        uniformtext_mode="hide",
+        showlegend=True,
+        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02, font=dict(size=10)),
+        margin=dict(t=15, b=15, l=10, r=10),
+        height=310,
+        paper_bgcolor="white",
+    )
+    pie_json = fig_pie.to_json()
 
-    # Build clean SVG bar chart for Top 8 Subjects
-    subj_bars_html = ""
-    if not df_target_fields.empty:
-        top8_subj = df_target_fields.head(8)
-        max_sub_w = max(int(top8_subj["Works"].max()), 1)
-        for _, sr in top8_subj.iterrows():
-            s_name = str(sr["Subject"])
-            s_cnt = int(sr["Works"])
-            s_pct = round((s_cnt / target_works * 100), 1) if target_works > 0 else 0.0
-            s_bar_w = max(int((s_cnt / max_sub_w) * 100), 2)
-            subj_bars_html += f"""
-            <div class="bar-row">
-                <div class="bar-label">{esc(s_name)}</div>
-                <div class="bar-track">
-                    <div class="bar-fill" style="width:{s_bar_w}%; background:#0D9488;"></div>
-                </div>
-                <div class="bar-val"><strong>{s_cnt:,}</strong> <span>({s_pct}%)</span></div>
-            </div>
-            """
+    # Chart 2: Year-over-Year Trajectory Line Graph
+    if not df_all_years.empty:
+        num_years = year_range[1] - year_range[0] + 1
+        fig_line = px.line(
+            df_all_years,
+            x="Year",
+            y="Works",
+            color="ShortName",
+            markers=num_years <= 25,
+            color_discrete_sequence=CHART_COLORS,
+        )
+        fig_line.update_traces(line=dict(width=2.4), marker=dict(size=5))
+        fig_line.update_layout(
+            xaxis=dict(dtick=1 if num_years <= 15 else (2 if num_years <= 35 else 5), title=""),
+            yaxis_title="Publications",
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=75, l=45, r=15),
+            height=310,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
     else:
-        subj_bars_html = "<p style='color:#64748B;'>No subject breakdown available for selected filters.</p>"
+        fig_line = px.line(title="No yearly data available")
+    line_json = fig_line.to_json()
 
-    # Build Top 15 Key Researchers table rows
-    author_rows_html = ""
-    if not df_top15_authors.empty:
-        for _, ar in df_top15_authors.head(15).iterrows():
-            email_val = str(ar.get("Email (from Publications)", "—"))
-            email_cell = (
-                f'<a href="mailto:{esc(email_val)}" style="color:#1D4ED8;text-decoration:none;">{esc(email_val)}</a>'
-                if "@" in email_val
-                else "—"
-            )
-            author_rows_html += f"""
-            <tr>
-                <td style="text-align:center;">{int(ar['Rank'])}</td>
-                <td><strong>{esc(str(ar['Author Name']))}</strong></td>
-                <td>{email_cell}</td>
-                <td style="text-align:center;"><strong>{int(ar['h-index'])}</strong></td>
-                <td style="text-align:right;">{int(ar['Total Citations']):,}</td>
-                <td style="text-align:right;">{int(ar['Total Works']):,}</td>
-                <td>{esc(str(ar['Top Research Topics']))}</td>
-            </tr>
-            """
+    # Chart 3: Open Access vs Subscription Mix Stacked Bar Chart
+    df_oa_melt = df_oa.melt(
+        id_vars=["ShortName"],
+        value_vars=["Open Access", "Closed / Toll Access"],
+        var_name="Access Model",
+        value_name="Publications",
+    )
+    fig_oa = px.bar(
+        df_oa_melt,
+        x="ShortName",
+        y="Publications",
+        color="Access Model",
+        barmode="stack",
+        color_discrete_map={"Open Access": "#10B981", "Closed / Toll Access": "#64748B"},
+    )
+    fig_oa.update_layout(
+        xaxis_title="",
+        xaxis_tickangle=-25,
+        yaxis_title="Publications",
+        legend=dict(title="", orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=10)),
+        margin=dict(t=35, b=55, l=45, r=10),
+        height=320,
+        paper_bgcolor="white",
+        plot_bgcolor="#F8FAFC",
+    )
+    oa_json = fig_oa.to_json()
+
+    # Chart 4: Top Research Subjects Bar Chart (Grouped across cohort if >1, or Focus Org top 10)
+    if not df_fields_all.empty:
+        top8_subjects = (
+            df_fields_all.groupby("Subject")["Works"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(8)
+            .index.tolist()
+        )
+        df_sub_chart = df_fields_all[df_fields_all["Subject"].isin(top8_subjects)]
+        fig_subj = px.bar(
+            df_sub_chart,
+            x="Works",
+            y="Subject",
+            color="ShortName",
+            orientation="h",
+            barmode="group" if num_orgs <= 5 else "stack",
+            color_discrete_sequence=CHART_COLORS,
+        )
+        fig_subj.update_layout(
+            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10)),
+            xaxis_title="Publications",
+            legend=dict(title="", orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5, font=dict(size=9.5)),
+            margin=dict(t=15, b=75, l=10, r=15),
+            height=320,
+            paper_bgcolor="white",
+            plot_bgcolor="#F8FAFC",
+        )
     else:
-        author_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No author records available.</td></tr>'
+        fig_subj = px.bar(title="No subject data available")
+    subj_json = fig_subj.to_json()
 
     # Scorecard table rows
     scorecard_rows_html = ""
@@ -641,9 +708,11 @@ def build_executive_visit_report_html(
         tr_style = 'style="background:#EFF6FF;font-weight:600;"' if is_target else ""
         w_cnt = int(r["Period Works"])
         share_p = round((w_cnt / total_group_works * 100), 1) if total_group_works > 0 else 0.0
+        star_tag = "★ " if is_target else ""
         scorecard_rows_html += f"""
         <tr {tr_style}>
-            <td>{esc(org_n)}</td>
+            <td>{idx+1}</td>
+            <td>{star_tag}{esc(org_n)}</td>
             <td>{esc(str(r['Category']))}</td>
             <td style="text-align:right;">{w_cnt:,}</td>
             <td style="text-align:right;">{share_p}%</td>
@@ -653,24 +722,52 @@ def build_executive_visit_report_html(
         </tr>
         """
 
+    # Key Researchers table rows
+    author_rows_html = ""
+    if not df_authors_report.empty:
+        for _, ar in df_authors_report.iterrows():
+            email_val = str(ar.get("Email (from Publications)", "—"))
+            email_cell = (
+                f'<a href="mailto:{esc(email_val)}" style="color:#1D4ED8;text-decoration:none;">{esc(email_val)}</a>'
+                if "@" in email_val
+                else "—"
+            )
+            org_col_html = f"<td>{esc(str(ar['Organization']))}</td>" if "Organization" in ar else ""
+            author_rows_html += f"""
+            <tr>
+                <td style="text-align:center;">{int(ar['Rank'])}</td>
+                <td><strong>{esc(str(ar['Author Name']))}</strong></td>
+                {org_col_html}
+                <td>{email_cell}</td>
+                <td style="text-align:center;"><strong>{int(ar['h-index'])}</strong></td>
+                <td style="text-align:right;">{int(ar['Total Citations']):,}</td>
+                <td>{esc(str(ar['Top Research Topics']))}</td>
+            </tr>
+            """
+    else:
+        author_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No author records available.</td></tr>'
+
+    author_org_th = "<th>Organization</th>" if "Organization" in df_authors_report.columns else ""
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <title>Executive Research Intelligence Briefing — {esc(target_org)}</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
-  @page {{ size: A4; margin: 14mm; }}
+  @page {{ size: A4; margin: 12mm; }}
   * {{ box-sizing: border-box; }}
   body {{
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     color: #1E293B;
     background: #F1F5F9;
     margin: 0;
-    padding: 20px;
-    line-height: 1.45;
+    padding: 18px;
+    line-height: 1.42;
   }}
   .print-toolbar {{
-    max-width: 960px;
+    max-width: 1020px;
     margin: 0 auto 14px auto;
     background: #0F172A;
     color: #F8FAFC;
@@ -692,7 +789,7 @@ def build_executive_visit_report_html(
   }}
   .print-btn:hover {{ background: #1D4ED8; }}
   .sheet {{
-    max-width: 960px;
+    max-width: 1020px;
     margin: 0 auto;
     background: #FFFFFF;
     border-radius: 12px;
@@ -702,68 +799,77 @@ def build_executive_visit_report_html(
   .hero {{
     background: linear-gradient(135deg, #1E3A8A 0%, #1D4ED8 65%, #0284C7 100%);
     color: #FFFFFF;
-    padding: 28px 34px;
-  }}
-  .hero-tag {{
-    display: inline-block;
-    background: rgba(255,255,255,0.18);
-    padding: 4px 12px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.6px;
-    text-transform: uppercase;
-    margin-bottom: 10px;
+    padding: 24px 32px;
   }}
   .hero h1 {{
     margin: 0 0 6px 0;
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 700;
     letter-spacing: -0.3px;
   }}
   .hero-sub {{
-    margin: 0;
-    font-size: 14px;
+    margin: 0 0 12px 0;
+    font-size: 13.5px;
     color: #DBEAFE;
   }}
+  .org-pills {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }}
+  .org-pill {{
+    background: rgba(255,255,255,0.16);
+    border: 1px solid rgba(255,255,255,0.28);
+    color: #FFFFFF;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+  }}
+  .org-pill.focus-org {{
+    background: #FACC15;
+    color: #0F172A;
+    border-color: #FACC15;
+    font-weight: 700;
+  }}
   .hero-meta {{
-    margin-top: 16px;
-    padding-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid rgba(255,255,255,0.22);
     display: flex;
     justify-content: space-between;
     font-size: 12px;
     color: #E0F2FE;
   }}
-  .content {{ padding: 26px 34px; }}
+  .content {{ padding: 24px 32px; }}
   .kpi-grid {{
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 14px;
-    margin-bottom: 24px;
+    gap: 12px;
+    margin-bottom: 20px;
   }}
   .kpi-card {{
     background: #F8FAFC;
     border: 1px solid #E2E8F0;
     border-top: 4px solid #1D4ED8;
     border-radius: 8px;
-    padding: 14px 16px;
+    padding: 12px 14px;
   }}
   .kpi-title {{
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
     color: #64748B;
     text-transform: uppercase;
     letter-spacing: 0.4px;
   }}
   .kpi-val {{
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 800;
     color: #0F172A;
-    margin: 4px 0;
+    margin: 3px 0;
   }}
   .kpi-sub {{
-    font-size: 12px;
+    font-size: 11.5px;
     color: #475569;
   }}
   .talking-box {{
@@ -771,102 +877,62 @@ def build_executive_visit_report_html(
     border: 1px solid #BBF7D0;
     border-left: 5px solid #16A34A;
     border-radius: 8px;
-    padding: 16px 20px;
-    margin-bottom: 24px;
+    padding: 14px 18px;
+    margin-bottom: 22px;
   }}
   .talking-box h3 {{
-    margin: 0 0 10px 0;
-    font-size: 15px;
+    margin: 0 0 8px 0;
+    font-size: 14.5px;
     color: #14532D;
   }}
   .talking-box ul {{
     margin: 0;
     padding-left: 18px;
-    font-size: 13.5px;
+    font-size: 13px;
     color: #1E293B;
   }}
-  .talking-box li {{ margin-bottom: 6px; }}
-  .two-col {{
+  .talking-box li {{ margin-bottom: 5px; }}
+  .chart-grid {{
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 22px;
-    margin-bottom: 24px;
+    gap: 18px;
+    margin-bottom: 22px;
   }}
-  .panel {{
+  .chart-card {{
     border: 1px solid #E2E8F0;
     border-radius: 8px;
-    padding: 16px 18px;
+    padding: 12px 14px;
     background: #FFFFFF;
   }}
-  .panel h3 {{
-    margin: 0 0 12px 0;
-    font-size: 14.5px;
+  .chart-card h3 {{
+    margin: 0 0 6px 0;
+    font-size: 13.5px;
     color: #1E3A8A;
     border-bottom: 1px solid #E2E8F0;
-    padding-bottom: 8px;
-  }}
-  .bar-row {{
-    display: grid;
-    grid-template-columns: 44% 36% 20%;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 6px;
-    border-radius: 5px;
-    font-size: 12px;
-    margin-bottom: 4px;
-  }}
-  .bar-label {{
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }}
-  .bar-track {{
-    background: #E2E8F0;
-    height: 10px;
-    border-radius: 999px;
-    overflow: hidden;
-  }}
-  .bar-fill {{
-    height: 100%;
-    border-radius: 999px;
-  }}
-  .bar-val {{
-    text-align: right;
-    font-size: 11.5px;
-    color: #334155;
-  }}
-  .bar-val span {{ color: #64748B; }}
-  .focus-pill {{
-    background: #DBEAFE;
-    color: #1E40AF;
-    font-size: 9.5px;
-    font-weight: 700;
-    padding: 1px 5px;
-    border-radius: 4px;
-    margin-left: 4px;
+    padding-bottom: 6px;
   }}
   h2.sec-head {{
-    font-size: 16px;
+    font-size: 15.5px;
     color: #1E3A8A;
-    margin: 22px 0 10px 0;
+    margin: 20px 0 10px 0;
     border-bottom: 2px solid #E2E8F0;
-    padding-bottom: 6px;
+    padding-bottom: 5px;
   }}
   table {{
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
-    margin-bottom: 20px;
+    font-size: 11.5px;
+    margin-bottom: 18px;
   }}
   th {{
     background: #1E3A8A;
     color: #FFFFFF;
     text-align: left;
-    padding: 8px 10px;
+    padding: 7px 9px;
     font-weight: 600;
   }}
   td {{
-    padding: 7px 10px;
+    padding: 6px 9px;
     border-bottom: 1px solid #E2E8F0;
     vertical-align: top;
   }}
@@ -875,8 +941,8 @@ def build_executive_visit_report_html(
     font-size: 11px;
     color: #64748B;
     border-top: 1px solid #E2E8F0;
-    padding-top: 12px;
-    margin-top: 14px;
+    padding-top: 10px;
+    margin-top: 12px;
     display: flex;
     justify-content: space-between;
   }}
@@ -885,20 +951,21 @@ def build_executive_visit_report_html(
     .print-toolbar {{ display: none !important; }}
     .sheet {{ box-shadow: none; border-radius: 0; max-width: 100%; }}
     .page-break {{ page-break-before: always; }}
+    .chart-card {{ break-inside: avoid; }}
   }}
 </style>
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Executive Sales Visit Dossier</strong> — Ready to print or save as a clean PDF</span>
+    <span><strong>Executive Research Intelligence Briefing</strong> — Interactive charts & print-ready PDF layout</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
   <div class="sheet">
     <div class="hero">
-      <div class="hero-tag">{esc(target_cat)} Sector • Executive Research Briefing</div>
-      <h1>{esc(target_org)}</h1>
-      <p class="hero-sub">{esc(visit_purpose)} ({year_range[0]}–{year_range[1]})</p>
+      <h1>{hero_title}</h1>
+      <p class="hero-sub">{esc(visit_purpose)} • Evaluation Window: <strong>{year_range[0]}–{year_range[1]}</strong></p>
+      <div class="org-pills">{hero_badges_html}</div>
       <div class="hero-meta">
         <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
         <span>Date: <strong>{today_str}</strong> • Source: OpenAlex ROR-Linked Index</span>
@@ -908,14 +975,14 @@ def build_executive_visit_report_html(
     <div class="content">
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-title">Research Output ({year_range[0]}–{year_range[1]})</div>
+          <div class="kpi-title">{esc(compact_axis_name(target_org, 22))} Output</div>
           <div class="kpi-val">{target_works:,}</div>
           <div class="kpi-sub">All-time: {int(target_row['All-Time Works']):,} works</div>
         </div>
         <div class="kpi-card" style="border-top-color:#0D9488;">
-          <div class="kpi-title">Peer Cohort Share</div>
+          <div class="kpi-title">Cohort Output Share</div>
           <div class="kpi-val">{target_share}%</div>
-          <div class="kpi-sub">Rank #{target_rank} of {num_peers} selected</div>
+          <div class="kpi-sub">Rank #{target_rank} of {num_orgs} selected</div>
         </div>
         <div class="kpi-card" style="border-top-color:#16A34A;">
           <div class="kpi-title">Open Access Rate</div>
@@ -930,7 +997,7 @@ def build_executive_visit_report_html(
       </div>
 
       <div class="talking-box">
-        <h3>💡 Key Value Insights & Executive Discussion Points</h3>
+        <h3>💡 Executive Insights & Campus / Client Visit Talking Points</h3>
         <ul>
           <li>{peer_insight}</li>
           <li>{growth_insight}</li>
@@ -939,24 +1006,34 @@ def build_executive_visit_report_html(
         </ul>
       </div>
 
-      <div class="two-col">
-        <div class="panel">
-          <h3>📊 Peer Cohort Benchmarking ({year_range[0]}–{year_range[1]})</h3>
-          {peer_bars_html}
+      <div class="chart-grid">
+        <div class="chart-card">
+          <h3>🥧 Cohort Share of Research Output</h3>
+          <div id="chart_pie" style="width:100%;height:310px;"></div>
         </div>
-        <div class="panel">
-          <h3>🔬 Top Research Strengths ({esc(target_org)})</h3>
-          {subj_bars_html}
+        <div class="chart-card">
+          <h3>📉 Year-over-Year Publication Trajectory</h3>
+          <div id="chart_line" style="width:100%;height:310px;"></div>
+        </div>
+        <div class="chart-card">
+          <h3>🔓 Open Access vs. Subscription Mix</h3>
+          <div id="chart_oa" style="width:100%;height:320px;"></div>
+        </div>
+        <div class="chart-card">
+          <h3>🔬 Top Research Fields Comparison</h3>
+          <div id="chart_subj" style="width:100%;height:320px;"></div>
         </div>
       </div>
 
-      <h2 class="sec-head">📋 Complete Peer Scorecard Comparison</h2>
+      <div class="page-break"></div>
+      <h2 class="sec-head">📋 Complete Peer Scorecard Comparison ({year_range[0]}–{year_range[1]})</h2>
       <table>
         <thead>
           <tr>
+            <th style="width:40px;">#</th>
             <th>Organization</th>
             <th>Sector</th>
-            <th style="text-align:right;">Works ({year_range[0]}–{year_range[1]})</th>
+            <th style="text-align:right;">Works</th>
             <th style="text-align:right;">Cohort Share</th>
             <th style="text-align:right;">OA %</th>
             <th style="text-align:center;">h-index</th>
@@ -968,17 +1045,16 @@ def build_executive_visit_report_html(
         </tbody>
       </table>
 
-      <div class="page-break"></div>
-      <h2 class="sec-head">🎓 Top 15 High-Impact Researchers & Key Stakeholders ({esc(target_org)})</h2>
+      <h2 class="sec-head">🎓 Key High-Impact Researchers & Contacts</h2>
       <table>
         <thead>
           <tr>
             <th style="text-align:center;width:45px;">Rank</th>
             <th>Researcher Name</th>
+            {author_org_th}
             <th>Corresponding Email</th>
             <th style="text-align:center;width:65px;">h-index</th>
             <th style="text-align:right;width:85px;">Citations</th>
-            <th style="text-align:right;width:70px;">Works</th>
             <th>Primary Research Domains</th>
           </tr>
         </thead>
@@ -993,6 +1069,19 @@ def build_executive_visit_report_html(
       </div>
     </div>
   </div>
+
+<script>
+  const cfg = {{responsive: true, displayModeBar: false}};
+  const pieSpec = {pie_json};
+  const lineSpec = {line_json};
+  const oaSpec = {oa_json};
+  const subjSpec = {subj_json};
+
+  Plotly.newPlot('chart_pie', pieSpec.data, pieSpec.layout, cfg);
+  Plotly.newPlot('chart_line', lineSpec.data, lineSpec.layout, cfg);
+  Plotly.newPlot('chart_oa', oaSpec.data, oaSpec.layout, cfg);
+  Plotly.newPlot('chart_subj', subjSpec.data, subjSpec.layout, cfg);
+</script>
 </body>
 </html>"""
 
@@ -1852,15 +1941,15 @@ elif active_view == "🎓 Top Researchers Directory":
 # VIEW 4: EXECUTIVE SALES VISIT BRIEFING REPORT (PRINTABLE / PDF DOSSIER)
 # =============================================================================
 elif active_view == "📄 Sales Visit Briefing Report":
-    st.subheader(f"📄 Executive Campus / Client Visit Briefing: {target_short}")
+    st.subheader("📄 Executive Campus / Client Visit Briefing Dossier")
     st.caption(
-        "Generates a formatted, visual 2-page executive dossier with peer benchmarking bars, subject strengths, auto-generated talking points, and Top-15 key researchers with emails. Open the downloaded file in any browser and click **Print / Save as PDF**."
+        "Includes all selected organizations in the header, 4 embedded interactive/printable charts (Cohort Share Donut, YoY Trend Line, Open Access Mix, and Top Research Fields), executive talking points, and key researchers with emails."
     )
 
-    rep_col1, rep_col2 = st.columns(2)
+    rep_col1, rep_col2, rep_col3 = st.columns([1.1, 1.1, 1.0])
     with rep_col1:
         prepared_by_input = st.text_input(
-            "Prepared By (Your Name / Team / Organization):",
+            "Prepared By (Your Name / Organization):",
             value="Institutional Outreach & Research Intelligence Team",
         )
     with rep_col2:
@@ -1868,48 +1957,90 @@ elif active_view == "📄 Sales Visit Briefing Report":
             "Meeting / Visit Subtitle:",
             value="Executive Research Benchmarking & Institutional Engagement Briefing",
         )
+    with rep_col3:
+        author_scope = st.selectbox(
+            "Researchers Table Scope:",
+            options=[
+                f"Top 15 at Focus Org ({short_axis_map[target_short]})",
+                "Top 5 per Selected Organization",
+            ],
+        )
 
-    with st.spinner(f"Compiling executive briefing & top researcher contacts for {target_short}..."):
-        df_target_subjects = fetch_subject_breakdown(
-            selected_ids[target_short],
+    def _fetch_field_for_rep(clean_name: str, iid: str):
+        df_sub = fetch_subject_breakdown(
+            iid,
             year_range,
             include_children,
             level="primary_topic.field.id",
             issn_filter_str=issn_filter_str,
             api_key_str=current_api_key,
         )
-        if not df_target_subjects.empty:
-            df_target_subjects = df_target_subjects.sort_values("Works", ascending=False).reset_index(drop=True)
+        if not df_sub.empty:
+            df_sub = df_sub.copy()
+            df_sub["Institute"] = clean_name
+            df_sub["ShortName"] = short_axis_map[clean_name]
+        return df_sub
 
-        df_top15_brief = fetch_top_authors(
-            selected_ids[target_short],
-            inst_display_name=target_short,
-            sort_metric="summary_stats.h_index:desc",
-            limit=15,
-            extract_emails=True,
-            api_key_str=current_api_key,
-        )
+    with st.spinner("Compiling full multi-organization charts & researcher contacts for report..."):
+        # Fetch subject breakdowns for ALL selected organizations in parallel
+        rep_subject_frames = []
+        with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
+            futures = [pool.submit(_fetch_field_for_rep, cn, iid) for cn, iid in selected_ids.items()]
+            for fut in as_completed(futures):
+                res_df = fut.result()
+                if not res_df.empty:
+                    rep_subject_frames.append(res_df)
+        df_rep_fields_all = pd.concat(rep_subject_frames, ignore_index=True) if rep_subject_frames else pd.DataFrame()
+
+        # Fetch authors based on user's chosen scope
+        if author_scope.startswith("Top 15"):
+            df_rep_authors = fetch_top_authors(
+                selected_ids[target_short],
+                inst_display_name=target_short,
+                sort_metric="summary_stats.h_index:desc",
+                limit=15,
+                extract_emails=True,
+                api_key_str=current_api_key,
+            )
+        else:
+            all_org_author_frames = []
+            for cn in selected_names:
+                df_a = fetch_top_authors(
+                    selected_ids[cn],
+                    inst_display_name=cn,
+                    sort_metric="summary_stats.h_index:desc",
+                    limit=5,
+                    extract_emails=True,
+                    api_key_str=current_api_key,
+                )
+                if not df_a.empty:
+                    df_a = df_a.copy()
+                    df_a.insert(2, "Organization", short_axis_map[cn])
+                    all_org_author_frames.append(df_a)
+            df_rep_authors = pd.concat(all_org_author_frames, ignore_index=True) if all_org_author_frames else pd.DataFrame()
 
         report_html_str = build_executive_visit_report_html(
+            selected_names=selected_names,
             target_org=target_short,
             df_summary=df_summary,
             df_all_years=df_all_years,
-            df_target_fields=df_target_subjects,
-            df_top15_authors=df_top15_brief,
+            df_oa=df_oa,
+            df_fields_all=df_rep_fields_all,
+            df_authors_report=df_rep_authors,
             year_range=year_range,
             total_group_works=total_group_works,
             prepared_by=prepared_by_input.strip() or "Research Intelligence Team",
             visit_purpose=visit_purpose_input.strip() or "Executive Research Benchmarking Briefing",
         )
 
-    safe_slug = re.sub(r"[^A-Za-z0-9]+", "_", target_short).strip("_")[:45]
+    safe_slug = re.sub(r"[^A-Za-z0-9]+", "_", target_short).strip("_")[:40]
     st.download_button(
-        label=f"📥 Download Executive Visit Report — {target_short} (Print / PDF Ready)",
+        label=f"📥 Download Complete Executive Visit Report ({len(selected_names)} Org(s) — Print / PDF Ready)",
         data=report_html_str.encode("utf-8"),
-        file_name=f"Executive_Visit_Briefing_{safe_slug}.html",
+        file_name=f"Executive_Research_Briefing_{safe_slug}.html",
         mime="text/html",
         type="primary",
     )
 
-    st.markdown("#### 👁️ Live Report Preview")
-    st.components.v1.html(report_html_str, height=780, scrolling=True)
+    st.markdown("#### 👁️ Live Interactive Report Preview")
+    st.components.v1.html(report_html_str, height=840, scrolling=True)
