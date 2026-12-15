@@ -18,7 +18,7 @@ from report_templates import (
 # PAGE CONFIGURATION & STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Indian Institutional Research Intelligence | OpenAlex",
+    page_title="Institutional & Corporate Research Intelligence | OpenAlex",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -110,6 +110,38 @@ PLOTLY_CONFIG = {
     "displaylogo": False,
     "responsive": True,
     "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
+}
+
+# iGroup Asia-Pacific Territories & Key Global Research Markets (ISO 3166-1 alpha-2)
+COUNTRY_OPTIONS = {
+    "🇮🇳 India (IN)": ("IN", "India"),
+    "🇦🇺 Australia (AU)": ("AU", "Australia"),
+    "🇧🇩 Bangladesh (BD)": ("BD", "Bangladesh"),
+    "🇧🇹 Bhutan (BT)": ("BT", "Bhutan"),
+    "🇰🇭 Cambodia (KH)": ("KH", "Cambodia"),
+    "🇨🇳 China (CN)": ("CN", "China"),
+    "🇭🇰 Hong Kong (HK)": ("HK", "Hong Kong"),
+    "🇮🇩 Indonesia (ID)": ("ID", "Indonesia"),
+    "🇯🇵 Japan (JP)": ("JP", "Japan"),
+    "🇱🇦 Laos (LA)": ("LA", "Laos"),
+    "🇲🇾 Malaysia (MY)": ("MY", "Malaysia"),
+    "🇲🇳 Mongolia (MN)": ("MN", "Mongolia"),
+    "🇲🇲 Myanmar (MM)": ("MM", "Myanmar"),
+    "🇳🇵 Nepal (NP)": ("NP", "Nepal"),
+    "🇳🇿 New Zealand (NZ)": ("NZ", "New Zealand"),
+    "🇵🇭 Philippines (PH)": ("PH", "Philippines"),
+    "🇸🇬 Singapore (SG)": ("SG", "Singapore"),
+    "🇰🇷 South Korea (KR)": ("KR", "South Korea"),
+    "🇱🇰 Sri Lanka (LK)": ("LK", "Sri Lanka"),
+    "🇹🇼 Taiwan (TW)": ("TW", "Taiwan"),
+    "🇹🇭 Thailand (TH)": ("TH", "Thailand"),
+    "🇻🇳 Vietnam (VN)": ("VN", "Vietnam"),
+    "🇦🇪 United Arab Emirates (AE)": ("AE", "United Arab Emirates"),
+    "🇸🇦 Saudi Arabia (SA)": ("SA", "Saudi Arabia"),
+    "🇬🇧 United Kingdom (GB)": ("GB", "United Kingdom"),
+    "🇺🇸 United States (US)": ("US", "United States"),
+    "🇩🇪 Germany (DE)": ("DE", "Germany"),
+    "🇨🇦 Canada (CA)": ("CA", "Canada"),
 }
 
 CATEGORY_OPTIONS = {
@@ -208,14 +240,15 @@ def classify_corporate_sector(topics_list: list) -> str:
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
+def fetch_all_active_institutions_by_country(country_code: str = "IN", api_key_str: str = "") -> pd.DataFrame:
     """
-    Fetch ALL Indian organizations (Academic, Corporate, Government, Healthcare, etc.)
-    in OpenAlex with >= 1 research work (filter=country_code:IN,works_count:>0), sorted A -> Z,
+    Fetch ALL organizations (Academic, Corporate, Government, Healthcare, etc.)
+    in OpenAlex for the selected country_code with >= 1 research work, sorted A -> Z,
     and classify Corporate organizations into primary R&D sectors.
     """
     records = []
     seen_ids = set()
+    cc = country_code.strip().upper()
 
     def _parse_item(item: dict):
         raw_id = item.get("id", "")
@@ -268,7 +301,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
             data = oa_get(
                 "/institutions",
                 {
-                    "filter": "country_code:IN,works_count:>0",
+                    "filter": f"country_code:{cc},works_count:>0",
                     "per_page": 200,
                     "cursor": cursor,
                     "select": select_cols,
@@ -286,7 +319,7 @@ def fetch_all_active_indian_institutions(api_key_str: str = "") -> pd.DataFrame:
             data = oa_get(
                 "/institutions",
                 {
-                    "filter": "country_code:IN,works_count:>0",
+                    "filter": f"country_code:{cc},works_count:>0",
                     "sort": "works_count:desc",
                     "per_page": 100,
                     "page": page_num,
@@ -890,6 +923,8 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
         ("All India Institute of Medical Sciences ", "AIIMS "),
         ("Indian Institute of Science", "IISc"),
         ("Tata Consultancy Services", "TCS"),
+        ("National University of Singapore", "NUS"),
+        ("Nanyang Technological University", "NTU"),
         ("University of ", "Univ. of "),
         ("University", "Univ."),
         ("Institute of ", "Inst. of "),
@@ -908,6 +943,8 @@ def compact_axis_name(name: str, max_len: int = 24) -> str:
 # -----------------------------------------------------------------------------
 if "checked_inst_ids" not in st.session_state:
     st.session_state["checked_inst_ids"] = []
+if "active_country_code" not in st.session_state:
+    st.session_state["active_country_code"] = "IN"
 
 
 def toggle_institute_checkbox(inst_id: str):
@@ -936,14 +973,30 @@ def clear_all_selections():
 
 
 # -----------------------------------------------------------------------------
-# SIDEBAR: CATEGORY FILTER + CORPORATE SECTOR FILTER + A-Z PICKER
+# SIDEBAR: COUNTRY FILTER + CATEGORY + CORPORATE SECTOR + A-Z PICKER
 # -----------------------------------------------------------------------------
 with st.sidebar:
-    st.header("🏛️ Organization & Filter Setup")
+    st.header("🌏 Country & Organization Setup")
+
+    selected_country_label = st.selectbox(
+        "🏳️ Country / iGroup Territory",
+        options=list(COUNTRY_OPTIONS.keys()),
+        index=0,
+        help="Switch between India and any iGroup Asia-Pacific territory (Australia, China, Hong Kong, Indonesia, Japan, Malaysia, Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam, etc.) or global markets.",
+    )
+    active_cc, active_country_name = COUNTRY_OPTIONS[selected_country_label]
+
+    # Reset checked organizations if user switched to a different country
+    if st.session_state["active_country_code"] != active_cc:
+        clear_all_selections()
+        st.session_state["active_country_code"] = active_cc
 
     current_api_key = get_api_key()
-    with st.spinner("Loading all active Indian organizations from OpenAlex (A–Z)..."):
-        df_all_insts = fetch_all_active_indian_institutions(api_key_str=current_api_key)
+    with st.spinner(f"Loading active organizations in {active_country_name} from OpenAlex (A–Z)..."):
+        df_all_insts = fetch_all_active_institutions_by_country(
+            country_code=active_cc,
+            api_key_str=current_api_key,
+        )
 
     selected_category_label = st.selectbox(
         "🏷️ Organization Category",
@@ -983,14 +1036,14 @@ with st.sidebar:
     selected_count = len(st.session_state["checked_inst_ids"])
 
     popover_title = (
-        f"📋 Select Organizations ({selected_count}/{MAX_SELECTED_INSTITUTES} selected)"
+        f"📋 Select {active_country_name} Orgs ({selected_count}/{MAX_SELECTED_INSTITUTES})"
         if selected_count > 0
-        else "📋 Select Organizations (Max 10)"
+        else f"📋 Select {active_country_name} Orgs (Max 10)"
     )
 
     with st.popover(popover_title, use_container_width=True):
         st.caption(
-            f"Showing **{total_in_category:,}** organizations in filter (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
+            f"Showing **{total_in_category:,}** organizations in **{active_country_name}** (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
         )
 
         col_f1, col_f2 = st.columns([3, 1])
@@ -1056,10 +1109,10 @@ with st.sidebar:
 
     col_meta1, col_meta2 = st.columns([2.2, 1])
     with col_meta1:
-        st.caption(f"📚 **{total_in_category:,}** in filter ({total_all:,} total in India)")
+        st.caption(f"📚 **{total_in_category:,}** in filter ({total_all:,} in {active_country_name})")
     with col_meta2:
         if st.button("🔄 Refresh", help="Pull latest organizations from OpenAlex", use_container_width=True):
-            fetch_all_active_indian_institutions.clear()
+            fetch_all_active_institutions_by_country.clear()
             st.rerun()
 
     st.divider()
@@ -1107,11 +1160,11 @@ with st.sidebar:
 # MAIN DASHBOARD HEADER & NAVIGATION
 # -----------------------------------------------------------------------------
 st.markdown(
-    '<div class="main-header">📊 Indian Institutional & Corporate Research Intelligence Portal</div>',
+    f'<div class="main-header">📊 {html.escape(active_country_name)} Institutional & Corporate Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
-    '<div class="sub-header">High-speed benchmarking across Indian universities, corporate R&D labs, and national institutes (A–Z)</div>',
+    f'<div class="sub-header">High-speed benchmarking across {html.escape(active_country_name)} universities, corporate R&D labs, and national institutes (A–Z)</div>',
     unsafe_allow_html=True,
 )
 
@@ -1119,7 +1172,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        "👈 Tick 1 to 10 organizations in **Select Organizations (Max 10)** on the left—or browse the **Top 50 Indian Corporates by Industry Sector** directly below to add companies to your comparison."
+        f"👈 Tick 1 to 10 organizations in **Select {active_country_name} Orgs (Max 10)** on the left—or browse the **Top 50 {active_country_name} Corporates by Industry Sector** directly below to add companies to your comparison."
     )
     active_view = "🏢 Top 50 Corporates"
 else:
@@ -1179,15 +1232,15 @@ else:
 # STANDALONE VIEW: TOP 50 CORPORATES BY SECTOR (WORKS WITH OR WITHOUT SELECTION)
 # =============================================================================
 if active_view == "🏢 Top 50 Corporates":
-    st.subheader("🏢 Top 50 Indian Corporate R&D Organizations by Industry Sector")
+    st.subheader(f"🏢 Top 50 {active_country_name} Corporate R&D Organizations by Industry Sector")
     st.caption(
-        "Search and rank India's highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance. Select any company to benchmark or generate a Strategic R&D Focus Report."
+        f"Search and rank {active_country_name}'s highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance. Select any company to benchmark or generate a Strategic R&D Focus Report."
     )
 
     df_corps = df_all_insts[df_all_insts["type_raw"] == "company"].copy() if not df_all_insts.empty else pd.DataFrame()
 
     if df_corps.empty:
-        st.warning("No corporate organizations loaded from OpenAlex.")
+        st.info(f"No corporate R&D organizations indexed under country code '{active_cc}' in OpenAlex.")
         st.stop()
 
     c_ctrl1, c_ctrl2, c_ctrl3 = st.columns([1.2, 1.0, 1.1])
@@ -1212,7 +1265,7 @@ if active_view == "🏢 Top 50 Corporates":
     with c_ctrl3:
         corp_search_box = st.text_input(
             "🔎 Search Corporate Name or City:",
-            placeholder="e.g. TCS, Biocon, Bengaluru, Mumbai...",
+            placeholder="Type company name or city...",
         )
 
     if corp_sector_choice != "All Corporate Sectors":
@@ -1253,14 +1306,14 @@ if active_view == "🏢 Top 50 Corporates":
         )
         fig_c50.update_traces(textposition="outside")
         fig_c50.update_layout(
-            title=f"Top 15 Indian Corporates — {corp_sector_choice} ({corp_rank_metric})",
+            title=f"Top 15 {active_country_name} Corporates — {corp_sector_choice} ({corp_rank_metric})",
             yaxis=dict(autorange="reversed", automargin=True),
             height=450,
             margin=dict(t=45, b=20, l=10, r=45),
         )
         st.plotly_chart(fig_c50, use_container_width=True, config=PLOTLY_CONFIG)
 
-        st.markdown(f"#### 📋 Top {len(df_top50_corps)} Indian Corporates ({corp_sector_choice})")
+        st.markdown(f"#### 📋 Top {len(df_top50_corps)} {active_country_name} Corporates ({corp_sector_choice})")
         disp_c50 = df_top50_corps[
             ["Rank", "name", "city", "corp_sector", "works_count", "cited_by_count", "h_index", "cites_2yr"]
         ].rename(
@@ -1281,12 +1334,12 @@ if active_view == "🏢 Top 50 Corporates":
             st.download_button(
                 label=f"⬇️ Download Top {len(disp_c50)} Corporates CSV",
                 data=disp_c50.to_csv(index=False).encode("utf-8"),
-                file_name="top_50_indian_corporates_by_sector.csv",
+                file_name=f"top_50_{active_cc}_corporates_by_sector.csv",
                 mime="text/csv",
             )
         with col_cbtn2:
             corp_options = {
-                f"#{r['Rank']} {r['name']} ({r['city'] or 'India'})": r["id"]
+                f"#{r['Rank']} {r['name']} ({r['city'] or active_country_name})": r["id"]
                 for _, r in df_top50_corps.iterrows()
             }
             add_corp_label = st.selectbox(
@@ -1382,7 +1435,7 @@ ranked_live = df_summary.sort_values("Period Works", ascending=False).reset_inde
 # ALL SELECTED ORGANIZATIONS KPI CARDS STRIP (SHOWS EVERY SELECTED INSTITUTE)
 # -----------------------------------------------------------------------------
 st.markdown(
-    f"##### 📊 Key Performance Metrics Across All **{len(selected_names)}** Selected Organization(s) "
+    f"##### 📊 Key Performance Metrics Across All **{len(selected_names)}** Selected Organization(s) in {active_country_name} "
     f"*(Combined Output: **{total_group_works:,}** works | {year_range[0]}–{year_range[1]})*"
 )
 
@@ -1565,7 +1618,7 @@ if active_view == "📈 Share & Trends":
         st.download_button(
             label="⬇️ Download Executive Comparison (CSV)",
             data=display_summary.to_csv(index=False).encode("utf-8"),
-            file_name="institutional_benchmarking_summary.csv",
+            file_name=f"{active_cc}_institutional_benchmarking_summary.csv",
             mime="text/csv",
         )
 
@@ -1698,7 +1751,7 @@ elif active_view == "🔬 Subject Comparative":
             st.download_button(
                 label="⬇️ Download Subject Matrix (CSV)",
                 data=pivot_fields.to_csv(index=False).encode("utf-8"),
-                file_name="subject_wise_comparative.csv",
+                file_name=f"{active_cc}_subject_wise_comparative.csv",
                 mime="text/csv",
             )
 
@@ -2064,12 +2117,12 @@ elif active_view == "📄 Sales Visit Report":
     with rep_col1:
         prepared_by_input = st.text_input(
             "Prepared By (Your Name / Organization):",
-            value="Institutional Outreach & Research Intelligence Team",
+            value="iGroup Institutional Outreach & Research Intelligence Team",
         )
     with rep_col2:
         visit_purpose_input = st.text_input(
             "Meeting / Visit Subtitle:",
-            value="Executive Research Benchmarking & Institutional Engagement Briefing",
+            value=f"{active_country_name} Executive Research Benchmarking & Institutional Engagement Briefing",
         )
 
     def _fetch_field_for_rep(clean_name: str, iid: str):
@@ -2308,6 +2361,7 @@ elif active_view == "📄 Sales Visit Report":
         df_rep_pubs_all = pd.concat(rep_pub_frames, ignore_index=True) if rep_pub_frames else pd.DataFrame()
 
         active_filters_list = [
+            f"Country: {active_country_name} ({active_cc})",
             f"Sector Filter: {selected_category_label.split('(')[0].strip()}",
             f"Years: {year_range[0]}–{year_range[1]}",
             f"ROR Lineage: {'Included' if include_children else 'Parent Only'}",
@@ -2343,7 +2397,7 @@ elif active_view == "📄 Sales Visit Report":
     st.download_button(
         label=f"📥 Download Complete Executive Briefing Report ({len(rep_selected_orgs)} Org(s) — Print / PDF Ready)",
         data=report_html_str.encode("utf-8"),
-        file_name=f"Executive_Research_Briefing_{safe_slug}.html",
+        file_name=f"{active_cc}_Executive_Research_Briefing_{safe_slug}.html",
         mime="text/html",
         type="primary",
     )
@@ -2394,7 +2448,7 @@ elif active_view == "🚀 Strategic R&D Focus":
     with rd_col3:
         rd_prepared_by = st.text_input(
             "Prepared By (Report Header):",
-            value="Strategic Research Intelligence & Product Advisory Team",
+            value="iGroup Strategic Research Intelligence & Product Advisory Team",
         )
 
     rd_field_id = rd_field_opts[rd_field_choice]
@@ -2424,7 +2478,7 @@ elif active_view == "🚀 Strategic R&D Focus":
     st.download_button(
         label=f"📥 Download Strategic R&D Focus Report — {rd_org} (Print / PDF Ready)",
         data=rd_report_html.encode("utf-8"),
-        file_name=f"Strategic_RD_Focus_{rd_slug}.html",
+        file_name=f"{active_cc}_Strategic_RD_Focus_{rd_slug}.html",
         mime="text/html",
         type="primary",
     )
