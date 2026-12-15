@@ -149,6 +149,21 @@ for _sec_label, _fids in CORPORATE_SECTORS.items():
 
 EMAIL_REGEX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
+KM_DIVISION_KEYWORDS = (
+    "knowledge management",
+    "information resource",
+    "library",
+    "libraries",
+    "information services",
+    "scientific information",
+    "medical affairs",
+    "intellectual property",
+    "patent",
+    "r&d center",
+    "research center",
+    "corporate r&d",
+)
+
 
 # -----------------------------------------------------------------------------
 # OPENALEX API HELPER FUNCTIONS
@@ -545,6 +560,252 @@ def fetch_top_venues_and_publishers(
 
 
 # -----------------------------------------------------------------------------
+# CORPORATE & INSTITUTIONAL DECISION-MAKER & BUDGET INFLUENCER FINDER
+# -----------------------------------------------------------------------------
+def build_buyer_xray_links(org_name: str, is_corporate: bool = True) -> dict[str, str]:
+    """
+    Generate one-click Google X-Ray LinkedIn search links targeting the exact content-purchasing
+    personas in Indian corporates (or academic libraries for universities/institutes).
+    """
+    clean_org = org_name.replace('"', "").strip()
+
+    if is_corporate:
+        km_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("Head of Knowledge Management" OR "Knowledge Management" OR "Corporate Librarian" '
+            'OR "Information Resource" OR "Library" OR "Scientific Information")'
+        )
+        rd_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("VP R&D" OR "Vice President R&D" OR "Head of R&D" OR "Director R&D" '
+            'OR "Chief Scientific Officer" OR "Head of Research")'
+        )
+        proc_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("Vendor Management" OR "Strategic Sourcing" OR "Content Acquisition" '
+            'OR "R&D Procurement" OR "Indirect Procurement" OR "Information Services")'
+        )
+        return {
+            "km_title": "📚 Knowledge Management / Corporate Library Leads",
+            "km_url": f"https://www.google.com/search?q={quote_plus(km_query)}",
+            "rd_title": "🔬 VP / Director of R&D & Innovation Heads",
+            "rd_url": f"https://www.google.com/search?q={quote_plus(rd_query)}",
+            "proc_title": "💳 Procurement / Content Licensing & Vendor Leads",
+            "proc_url": f"https://www.google.com/search?q={quote_plus(proc_query)}",
+        }
+    else:
+        lib_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("University Librarian" OR "Chief Librarian" OR "Head Librarian" '
+            'OR "Library and Information" OR "E-Resources")'
+        )
+        dean_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("Dean Research" OR "Dean R&D" OR "Vice Chancellor" OR "Director" OR "Head of Department")'
+        )
+        proc_query = (
+            f'site:linkedin.com/in "{clean_org}" India '
+            '("Library Committee" OR "Purchase Officer" OR "Acquisition" OR "Registrar")'
+        )
+        return {
+            "km_title": "📚 Chief / University Librarian & E-Resources Leads",
+            "km_url": f"https://www.google.com/search?q={quote_plus(lib_query)}",
+            "rd_title": "🎓 Dean of Research / Director / Dept Heads",
+            "rd_url": f"https://www.google.com/search?q={quote_plus(dean_query)}",
+            "proc_title": "💳 Library Purchase / Acquisition Committee Leads",
+            "proc_url": f"https://www.google.com/search?q={quote_plus(proc_query)}",
+        }
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_decision_makers_and_influencers(
+    inst_id: str,
+    org_name: str,
+    include_children: bool = False,
+    is_corporate: bool = True,
+    api_key_str: str = "",
+) -> dict:
+    """
+    Extracts internal R&D budget influencers & knowledge/library signals from OpenAlex:
+    1. Top 10 Senior R&D Lab Heads / Budget Influencers (corresponding & last authors enriched with h-index)
+    2. Exact internal R&D divisions / departments from raw_affiliation_strings
+    3. Any publishing Knowledge Management / Corporate Library / IP / Medical Affairs contacts
+    4. Role-targeted one-click LinkedIn X-Ray search links for non-publishing buyers
+    """
+    inst_filter = (
+        f"authorships.institutions.lineage:{inst_id}"
+        if include_children
+        else f"authorships.institutions.id:{inst_id}"
+    )
+    works_data = oa_get(
+        "/works",
+        {
+            "filter": f"{inst_filter},is_paratext:false",
+            "sort": "publication_year:desc",
+            "per_page": 50,
+            "select": "id,title,publication_year,authorships",
+        },
+        api_key_override=api_key_str,
+    )
+
+    full_inst_uri = f"https://openalex.org/{inst_id}"
+    candidates = {}
+    km_contacts = []
+    divisions_seen = []
+
+    for work in works_data.get("results", []):
+        for auth in work.get("authorships") or []:
+            inst_uris = [(i.get("id") or "") for i in (auth.get("institutions") or [])]
+            if not include_children and full_inst_uri not in inst_uris:
+                continue
+
+            author_obj = auth.get("author") or {}
+            a_id = (author_obj.get("id") or "").replace("https://openalex.org/", "")
+            a_name = (author_obj.get("display_name") or "").strip()
+            pos = auth.get("author_position") or ""
+            is_corr = bool(auth.get("is_corresponding"))
+            raw_affs = auth.get("raw_affiliation_strings") or []
+
+            raw_joined = " | ".join(raw_affs)
+            raw_lower = raw_joined.lower()
+
+            for r_str in raw_affs:
+                clean_div = EMAIL_REGEX.sub("", " ".join(r_str.split())).strip(" ,;-")
+                if clean_div and len(clean_div) > 10 and clean_div not in divisions_seen:
+                    divisions_seen.append(clean_div[:160])
+
+            # Surface Knowledge Management / Library / IP / Medical Affairs leads
+            if any(kw in raw_lower for kw in KM_DIVISION_KEYWORDS) and a_name:
+                emails = EMAIL_REGEX.findall(raw_joined)
+                clean_email = next(
+                    (
+                        e.rstrip(".,;:)") .lower()
+                        for e in emails
+                        if not any(s in e.lower() for s in ("editorial", "support@", "permission", "reprint"))
+                    ),
+                    "—",
+                )
+                clean_unit = EMAIL_REGEX.sub("", raw_joined).strip(" ,;-")[:130]
+                key_sig = f"{a_name}|{clean_unit}"
+                if not any(c["key"] == key_sig for c in km_contacts):
+                    km_contacts.append(
+                        {
+                            "key": key_sig,
+                            "Contact Name": a_name,
+                            "Email": clean_email,
+                            "Division / Unit Signal": clean_unit,
+                            "OpenAlex Profile": f"https://openalex.org/{a_id}" if a_id else "",
+                        }
+                    )
+
+            if a_id and a_name and (is_corr or pos == "last"):
+                rec = candidates.setdefault(
+                    a_id,
+                    {
+                        "author_id": a_id,
+                        "name": a_name,
+                        "corr_count": 0,
+                        "last_count": 0,
+                        "email": "—",
+                        "division": "—",
+                    },
+                )
+                if is_corr:
+                    rec["corr_count"] += 1
+                if pos == "last":
+                    rec["last_count"] += 1
+                if rec["division"] == "—" and raw_joined:
+                    div_txt = EMAIL_REGEX.sub("", raw_joined).strip(" ,;-")
+                    if div_txt:
+                        rec["division"] = div_txt[:150]
+                if rec["email"] == "—":
+                    for m in EMAIL_REGEX.findall(raw_joined):
+                        cl = m.rstrip(".,;:)")
+                        if not any(
+                            s in cl.lower()
+                            for s in ("editorial", "support@", "permission", "reprint", "elsevier", "springer", "wiley")
+                        ):
+                            rec["email"] = cl.lower()
+                            break
+
+    # Rank top 15 candidates by leadership signal, then enrich with OpenAlex h-index
+    prelim = sorted(
+        candidates.values(),
+        key=lambda x: (x["corr_count"] * 3 + x["last_count"] * 2),
+        reverse=True,
+    )[:15]
+
+    enriched_influencers = []
+    if prelim:
+        ids_pipe = "|".join([p["author_id"] for p in prelim])
+        auth_data = oa_get(
+            "/authors",
+            {
+                "filter": f"ids.openalex:{ids_pipe}",
+                "per_page": 20,
+                "select": "id,display_name,works_count,cited_by_count,summary_stats,topics",
+            },
+            api_key_override=api_key_str,
+        )
+        auth_meta = {
+            (item.get("id") or "").replace("https://openalex.org/", ""): item
+            for item in auth_data.get("results", [])
+        }
+
+        for p in prelim:
+            meta = auth_meta.get(p["author_id"], {})
+            stats = meta.get("summary_stats") or {}
+            h_idx = int(stats.get("h_index") or 0)
+            topics = [t.get("display_name", "") for t in (meta.get("topics") or [])[:2]]
+            role_signals = []
+            if p["corr_count"] > 0:
+                role_signals.append(f"Corresponding ({p['corr_count']}x)")
+            if p["last_count"] > 0:
+                role_signals.append(f"Senior/Last Author ({p['last_count']}x)")
+
+            enriched_influencers.append(
+                {
+                    "R&D Lab Head / Budget Influencer": p["name"],
+                    "Email (from Papers)": p["email"],
+                    "h-index": h_idx,
+                    "Leadership Signal": ", ".join(role_signals) if role_signals else "Senior Author",
+                    "Internal Department / R&D Division": p["division"],
+                    "Focus Area": ", ".join(topics) if topics else "—",
+                    "LinkedIn Lookup": f"https://www.google.com/search?q={quote_plus(f'site:linkedin.com/in {p[\"name\"]} {org_name}')}",
+                    "OpenAlex Profile": f"https://openalex.org/{p['author_id']}",
+                }
+            )
+
+        enriched_influencers.sort(key=lambda r: r["h-index"], reverse=True)
+        for idx, row in enumerate(enriched_influencers, start=1):
+            row["Rank"] = idx
+
+    df_influencers = pd.DataFrame(enriched_influencers)
+    if not df_influencers.empty:
+        cols = [
+            "Rank",
+            "R&D Lab Head / Budget Influencer",
+            "Email (from Papers)",
+            "h-index",
+            "Leadership Signal",
+            "Internal Department / R&D Division",
+            "Focus Area",
+            "LinkedIn Lookup",
+            "OpenAlex Profile",
+        ]
+        df_influencers = df_influencers[cols].head(10)
+
+    df_km = pd.DataFrame([{k: v for k, v in c.items() if k != "key"} for c in km_contacts[:8]])
+
+    return {
+        "df_influencers": df_influencers,
+        "df_km_contacts": df_km,
+        "divisions": divisions_seen[:8],
+        "xray_links": build_buyer_xray_links(org_name, is_corporate=is_corporate),
+    }
+
+
+# -----------------------------------------------------------------------------
 # STRATEGIC R&D FOCUS & SUPPORTING REFERENCES HELPERS (100% OPENALEX)
 # -----------------------------------------------------------------------------
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -598,7 +859,7 @@ def fetch_strategic_rd_intelligence(
     api_key_str: str = "",
 ) -> dict:
     """
-    Extracts 3 commercial & strategic R&D signals from OpenAlex + supporting anchor references:
+    Extracts commercial & strategic R&D signals from OpenAlex + supporting anchor references:
     1. Granular Topic Velocity (comparing earlier half vs recent half across 4,516 topics)
     2. Active Grant Funders & Funding Money Trails (group_by=funders.id)
     3. External R&D Co-Authorship Partners (group_by=authorships.institutions.id)
@@ -1765,13 +2026,14 @@ def build_executive_visit_report_html(
 
 
 # -----------------------------------------------------------------------------
-# REPORT 2: STRATEGIC R&D FOCUS & COMMERCIAL BETS DOSSIER (WITH REFERENCES)
+# REPORT 2: STRATEGIC R&D FOCUS & COMMERCIAL BETS DOSSIER (WITH DECISION-MAKERS)
 # -----------------------------------------------------------------------------
 def build_strategic_rd_report_html(
     target_org: str,
     target_category: str,
     target_details: dict,
     intel_bundle: dict,
+    buyer_bundle: dict,
     year_range: tuple,
     include_children: bool,
     field_scope_label: str = "All Research Fields",
@@ -1780,7 +2042,7 @@ def build_strategic_rd_report_html(
     """
     Separate dedicated executive report revealing where a corporate R&D lab or university
     is focusing its investments: surging niche topics with clickable supporting DOI references,
-    active grant funders, and co-publishing partners.
+    active grant funders, co-publishing partners, and R&D decision-makers / budget influencers.
     """
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
@@ -1790,6 +2052,10 @@ def build_strategic_rd_report_html(
     topic_refs_map = intel_bundle.get("topic_refs_map") or {}
     df_funders = intel_bundle["df_funders"]
     df_partners = intel_bundle["df_partners"]
+
+    df_influencers = buyer_bundle.get("df_influencers", pd.DataFrame())
+    df_km_contacts = buyer_bundle.get("df_km_contacts", pd.DataFrame())
+    xray_links = buyer_bundle.get("xray_links") or {}
 
     stats = target_details.get("summary_stats") or {}
     all_works = int(target_details.get("works_count") or 0)
@@ -1828,6 +2094,13 @@ def build_strategic_rd_report_html(
         bet_bullets.append(
             f"<strong>Lead External Co-Development Partner:</strong> Closest external R&D collaboration is with "
             f"<strong>{esc(str(top_partner['Collaborating Organization']))}</strong> ({int(top_partner['Joint Publications']):,} joint works)."
+        )
+
+    if not df_influencers.empty:
+        top_inf = df_influencers.iloc[0]
+        bet_bullets.append(
+            f"<strong>Lead Internal R&D Budget Influencer:</strong> <strong>{esc(str(top_inf['R&D Lab Head / Budget Influencer']))}</strong> "
+            f"(<em>h</em>-index {int(top_inf['h-index'])}; {esc(str(top_inf['Leadership Signal']))}) leads senior corresponding/last-author output."
         )
 
     bullets_html = "".join([f"<li>{b}</li>" for b in bet_bullets])
@@ -1970,6 +2243,79 @@ def build_strategic_rd_report_html(
             """
     else:
         partner_rows_html = '<tr><td colspan="3" style="text-align:center;color:#64748B;">No external co-authorship partners indexed.</td></tr>'
+
+    # Decision-Makers & R&D Budget Influencers Section HTML
+    buyer_btns_html = ""
+    if xray_links:
+        buyer_btns_html = f"""
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+          <a href="{esc(xray_links.get('km_url', '#'))}" target="_blank"
+             style="background:#1E3A8A;color:#fff;padding:7px 12px;border-radius:6px;text-decoration:none;font-size:11.5px;font-weight:600;">
+             {esc(xray_links.get('km_title', 'KM / Library Leads'))} ↗
+          </a>
+          <a href="{esc(xray_links.get('rd_url', '#'))}" target="_blank"
+             style="background:#0D9488;color:#fff;padding:7px 12px;border-radius:6px;text-decoration:none;font-size:11.5px;font-weight:600;">
+             {esc(xray_links.get('rd_title', 'VP / Director R&D'))} ↗
+          </a>
+          <a href="{esc(xray_links.get('proc_url', '#'))}" target="_blank"
+             style="background:#475569;color:#fff;padding:7px 12px;border-radius:6px;text-decoration:none;font-size:11.5px;font-weight:600;">
+             {esc(xray_links.get('proc_title', 'Procurement / Licensing'))} ↗
+          </a>
+        </div>
+        """
+
+    influencer_rows_html = ""
+    if not df_influencers.empty:
+        for _, ir in df_influencers.iterrows():
+            em_val = str(ir.get("Email (from Papers)") or "—")
+            em_disp = (
+                f'<a href="mailto:{esc(em_val)}" style="color:#1D4ED8;text-decoration:none;">{esc(em_val)}</a>'
+                if em_val != "—"
+                else "—"
+            )
+            li_url = esc(str(ir.get("LinkedIn Lookup") or "#"))
+            influencer_rows_html += f"""
+            <tr>
+                <td>{int(ir['Rank'])}</td>
+                <td><strong>{esc(str(ir['R&D Lab Head / Budget Influencer']))}</strong></td>
+                <td>{em_disp}</td>
+                <td style="text-align:center;font-weight:700;">{int(ir['h-index'])}</td>
+                <td>{esc(str(ir['Leadership Signal']))}</td>
+                <td>{esc(str(ir['Internal Department / R&D Division']))}</td>
+                <td style="text-align:center;"><a href="{li_url}" target="_blank" style="color:#0D9488;font-weight:600;text-decoration:none;">Find ↗</a></td>
+            </tr>
+            """
+    else:
+        influencer_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No senior corresponding/last-author leads indexed in recent works.</td></tr>'
+
+    km_rows_html = ""
+    if not df_km_contacts.empty:
+        for idx, kr in df_km_contacts.iterrows():
+            km_rows_html += f"""
+            <tr>
+                <td>{idx+1}</td>
+                <td><strong>{esc(str(kr['Contact Name']))}</strong></td>
+                <td>{esc(str(kr['Email']))}</td>
+                <td>{esc(str(kr['Division / Unit Signal']))}</td>
+            </tr>
+            """
+
+    km_table_block = ""
+    if km_rows_html:
+        km_table_block = f"""
+        <h3 style="font-size:13px;color:#0F172A;margin:14px 0 8px 0;">📚 Knowledge Management / Library / IP / Medical Affairs Contacts Indexed in Papers</h3>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;">#</th>
+              <th>Contact Name</th>
+              <th>Email</th>
+              <th>Department / Unit Signal</th>
+            </tr>
+          </thead>
+          <tbody>{km_rows_html}</tbody>
+        </table>
+        """
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -2147,15 +2493,15 @@ def build_strategic_rd_report_html(
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, supporting DOIs, grant funding & alliances</span>
+    <span><strong>Strategic R&D Focus & Decision-Makers Dossier</strong> — Topic velocity, supporting DOIs, funders, partners & key buyers</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
   <div class="sheet">
     <div class="hero">
-      <div class="hero-badge">{esc(target_category)} Sector • R&D Investment & Commercial Focus Signal</div>
+      <div class="hero-badge">{esc(target_category)} Sector • R&D Investment, Commercial Focus & Decision-Makers</div>
       <h1>{esc(target_org)}</h1>
-      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Supporting Citations & Grant Trails ({year_range[0]}–{year_range[1]} • Domain: {esc(field_scope_label)})</p>
+      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Supporting Citations & Content Buyers ({year_range[0]}–{year_range[1]} • Domain: {esc(field_scope_label)})</p>
       <div class="hero-meta">
         <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
         <span>Date: <strong>{today_str}</strong> • Scope: {'Parent + Affiliated Centres' if include_children else 'Parent ROR Entity'}</span>
@@ -2214,6 +2560,29 @@ def build_strategic_rd_report_html(
       </table>
 
       <div class="page-break"></div>
+      <h2 class="sec-head">🎯 Key Decision-Makers, R&D Budget Influencers & Content Buyers</h2>
+      <p style="font-size:12px;color:#475569;margin-top:0;">
+        Use the one-click role-targeted executive search buttons below to locate non-publishing Knowledge Management / Library & Procurement buyers, or reach out directly to the senior R&D Lab Heads (corresponding & last authors) who initiate literature requests:
+      </p>
+      {buyer_btns_html}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:34px;">#</th>
+            <th>R&D Lab Head / Budget Influencer</th>
+            <th>Corporate / Institutional Email</th>
+            <th style="text-align:center;width:62px;">h-index</th>
+            <th>Leadership Signal</th>
+            <th>Internal Department / Division</th>
+            <th style="text-align:center;width:65px;">Profile</th>
+          </tr>
+        </thead>
+        <tbody>
+          {influencer_rows_html}
+        </tbody>
+      </table>
+      {km_table_block}
+
       <div class="two-col">
         <div class="chart-card">
           <h3>💰 Active Grant Funders & Sponsors</h3>
@@ -2353,7 +2722,6 @@ with st.sidebar:
                 df_category_filtered["corp_sector"] == selected_corp_sector
             ].copy()
         else:
-            # When viewing All Organizations + a specific corporate sector, filter corporates to that sector
             df_category_filtered = df_category_filtered[
                 (df_category_filtered["type_raw"] != "company")
                 | (df_category_filtered["corp_sector"] == selected_corp_sector)
@@ -2501,7 +2869,7 @@ checked_ids = st.session_state["checked_inst_ids"]
 # Allow opening "🏢 Top 50 Corporates" even before selecting organizations in the sidebar
 if not checked_ids:
     st.info(
-        "👈 Tick 1 to 10 organizations in **Select Organizations (Max 10)** on the left—or browse the **Top 50 Indian Corporates by Industry Sector** directly below to add companies to your comparison."
+        "👈 Tick 1 to 10 organizations in **Select Organizations (Max 10)** on the left—or browse the **Top 50 Indian Corporates & Decision-Maker Finder** directly below."
     )
     active_view = "🏢 Top 50 Corporates"
 else:
@@ -2513,6 +2881,7 @@ else:
     selected_ids = {}
     short_axis_map = {}
     type_map = {}
+    raw_type_map = {}
     seen_short_names = set()
 
     for iid in ordered_ids:
@@ -2524,6 +2893,7 @@ else:
         selected_names.append(full_n)
         selected_ids[full_n] = iid
         short_axis_map[full_n] = compact_axis_name(full_n)
+        raw_type_map[full_n] = meta["type_raw"]
         type_map[full_n] = (
             f"{meta['type_label']} ({meta['corp_sector'].split(' ', 1)[-1]})"
             if meta["type_raw"] == "company"
@@ -2558,12 +2928,12 @@ else:
 
 
 # =============================================================================
-# STANDALONE VIEW: TOP 50 CORPORATES BY SECTOR (WORKS WITH OR WITHOUT SELECTION)
+# STANDALONE VIEW: TOP 50 CORPORATES & CORPORATE DECISION-MAKER FINDER
 # =============================================================================
 if active_view == "🏢 Top 50 Corporates":
-    st.subheader("🏢 Top 50 Indian Corporate R&D Organizations by Industry Sector")
+    st.subheader("🏢 Top 50 Indian Corporate R&D Organizations & Decision-Maker Finder")
     st.caption(
-        "Search and rank India's highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance. Select any company to benchmark or generate a Strategic R&D Focus Report."
+        "Rank India's highest-publishing corporate R&D centers by industry sector, inspect their senior R&D budget influencers & internal divisions, and launch one-click role-targeted buyer searches."
     )
 
     df_corps = df_all_insts[df_all_insts["type_raw"] == "company"].copy() if not df_all_insts.empty else pd.DataFrame()
@@ -2656,7 +3026,7 @@ if active_view == "🏢 Top 50 Corporates":
                 "cites_2yr": "2-Yr Impact",
             }
         )
-        st.dataframe(disp_c50, use_container_width=True, hide_index=True, height=460)
+        st.dataframe(disp_c50, use_container_width=True, hide_index=True, height=400)
 
         col_cbtn1, col_cbtn2 = st.columns([1.2, 1.8])
         with col_cbtn1:
@@ -2673,10 +3043,10 @@ if active_view == "🏢 Top 50 Corporates":
             }
             add_corp_label = st.selectbox(
                 "Quick-Add a Corporate to Active Analysis:",
-                options=["Select a company from the Top 50 list..."] + list(corp_options.keys()),
+                options=["Select a company to add to comparison..."] + list(corp_options.keys()),
                 label_visibility="collapsed",
             )
-            if add_corp_label != "Select a company from the Top 50 list...":
+            if add_corp_label != "Select a company to add to comparison...":
                 cid_to_add = corp_options[add_corp_label]
                 if cid_to_add not in st.session_state["checked_inst_ids"]:
                     if len(st.session_state["checked_inst_ids"]) < MAX_SELECTED_INSTITUTES:
@@ -2685,6 +3055,97 @@ if active_view == "🏢 Top 50 Corporates":
                         st.rerun()
                     else:
                         st.warning(f"Maximum {MAX_SELECTED_INSTITUTES} organizations already selected.")
+
+        # ---------------------------------------------------------------------
+        # CORPORATE DECISION-MAKER & R&D BUDGET INFLUENCER FINDER PANEL
+        # ---------------------------------------------------------------------
+        st.divider()
+        st.markdown("### 🎯 Corporate Decision-Maker & R&D Budget Influencer Finder")
+        st.caption(
+            "Identify both (1) non-publishing corporate content buyers (Knowledge Management, Corporate Librarians, VP R&D, and Procurement) via one-click role-targeted executive search links, and (2) internal R&D Lab Heads & corresponding authors who initiate literature budgets."
+        )
+
+        dm_target_label = st.selectbox(
+            "Select a Corporate Account to Inspect Buyers & R&D Budget Influencers:",
+            options=list(corp_options.keys()),
+            index=0,
+            key="corp_dm_selector",
+        )
+        dm_inst_id = corp_options[dm_target_label]
+        dm_row = df_top50_corps[df_top50_corps["id"] == dm_inst_id].iloc[0]
+        dm_company_name = str(dm_row["name"])
+
+        with st.spinner(f"Scanning R&D leadership signals, internal divisions & buyer routes for {dm_company_name}..."):
+            dm_bundle = fetch_decision_makers_and_influencers(
+                inst_id=dm_inst_id,
+                org_name=dm_company_name,
+                include_children=include_children,
+                is_corporate=True,
+                api_key_str=current_api_key,
+            )
+
+        xlinks = dm_bundle["xray_links"]
+        bcol1, bcol2, bcol3 = st.columns(3)
+        with bcol1:
+            st.link_button(
+                f"{xlinks['km_title']} ↗",
+                url=xlinks["km_url"],
+                use_container_width=True,
+                type="primary",
+            )
+        with bcol2:
+            st.link_button(
+                f"{xlinks['rd_title']} ↗",
+                url=xlinks["rd_url"],
+                use_container_width=True,
+            )
+        with bcol3:
+            st.link_button(
+                f"{xlinks['proc_title']} ↗",
+                url=xlinks["proc_url"],
+                use_container_width=True,
+            )
+
+        df_inf = dm_bundle["df_influencers"]
+        df_km_c = dm_bundle["df_km_contacts"]
+        divs = dm_bundle["divisions"]
+
+        if divs:
+            st.info(
+                f"**Internal Business Units / R&D Divisions Detected in Papers:** {' • '.join(divs[:4])}"
+            )
+
+        if not df_km_c.empty:
+            st.markdown(f"#### 📚 Knowledge Management / Library / IP / Medical Affairs Contacts Indexed ({dm_company_name})")
+            st.dataframe(
+                df_km_c,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "OpenAlex Profile": st.column_config.LinkColumn("OpenAlex Profile", display_text="Profile ↗"),
+                },
+            )
+
+        st.markdown(f"#### 🔬 Top Senior R&D Lab Heads & Budget Influencers ({dm_company_name})")
+        if not df_inf.empty:
+            st.dataframe(
+                df_inf,
+                use_container_width=True,
+                hide_index=True,
+                height=360,
+                column_config={
+                    "LinkedIn Lookup": st.column_config.LinkColumn("LinkedIn", display_text="Find on LinkedIn ↗"),
+                    "OpenAlex Profile": st.column_config.LinkColumn("OpenAlex", display_text="View Profile ↗"),
+                },
+            )
+            st.download_button(
+                label=f"⬇️ Download {dm_company_name} R&D Decision-Makers CSV",
+                data=df_inf.to_csv(index=False).encode("utf-8"),
+                file_name=f"decision_makers_{dm_inst_id}.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("No senior corresponding or last-author leads indexed in recent publications for this organization.")
     else:
         st.info("No corporates matched your sector and search filters.")
     st.stop()
@@ -3735,12 +4196,12 @@ elif active_view == "📄 Sales Visit Report":
 
 
 # =============================================================================
-# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (WITH REFERENCES)
+# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (WITH DECISION-MAKERS)
 # =============================================================================
 elif active_view == "🚀 Strategic R&D Focus":
-    st.subheader(f"🚀 Strategic R&D Focus & Commercial Investment Signals: {target_short}")
+    st.subheader(f"🚀 Strategic R&D Focus, Commercial Signals & Decision-Makers: {target_short}")
     st.caption(
-        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), supporting DOI citations, acknowledged grant funding agencies, and external corporate/academic partners."
+        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), supporting DOI citations, acknowledged grant funding agencies, external partners, and key R&D decision-makers / content buyers."
     )
 
     rd_col1, rd_col2, rd_col3 = st.columns([1.05, 1.0, 1.05])
@@ -3752,6 +4213,7 @@ elif active_view == "🚀 Strategic R&D Focus":
         )
 
     rd_inst_id = selected_ids[rd_org]
+    rd_is_corp = raw_type_map.get(rd_org, "") == "company"
 
     with rd_col2:
         df_rd_fields = fetch_subject_breakdown(
@@ -3781,7 +4243,7 @@ elif active_view == "🚀 Strategic R&D Focus":
 
     rd_field_id = rd_field_opts[rd_field_choice]
 
-    with st.spinner(f"Analyzing niche topic acceleration, supporting references, grant funders & R&D partners for {rd_org}..."):
+    with st.spinner(f"Analyzing niche topic acceleration, supporting references, funders, partners & decision-makers for {rd_org}..."):
         rd_details = fetch_institution_details(rd_inst_id, current_api_key)
         rd_bundle = fetch_strategic_rd_intelligence(
             rd_inst_id,
@@ -3791,11 +4253,19 @@ elif active_view == "🚀 Strategic R&D Focus":
             field_id_filter=rd_field_id,
             api_key_str=current_api_key,
         )
+        rd_buyer_bundle = fetch_decision_makers_and_influencers(
+            inst_id=rd_inst_id,
+            org_name=rd_org,
+            include_children=include_children,
+            is_corporate=rd_is_corp,
+            api_key_str=current_api_key,
+        )
         rd_report_html = build_strategic_rd_report_html(
             target_org=rd_org,
             target_category=type_map[rd_org],
             target_details=rd_details,
             intel_bundle=rd_bundle,
+            buyer_bundle=rd_buyer_bundle,
             year_range=year_range,
             include_children=include_children,
             field_scope_label=rd_field_choice,
@@ -3804,12 +4274,12 @@ elif active_view == "🚀 Strategic R&D Focus":
 
     rd_slug = re.sub(r"[^A-Za-z0-9]+", "_", rd_org).strip("_")[:40]
     st.download_button(
-        label=f"📥 Download Strategic R&D Focus Report — {rd_org} (Print / PDF Ready)",
+        label=f"📥 Download Strategic R&D & Decision-Makers Dossier — {rd_org} (Print / PDF Ready)",
         data=rd_report_html.encode("utf-8"),
         file_name=f"Strategic_RD_Focus_{rd_slug}.html",
         mime="text/html",
         type="primary",
     )
 
-    st.markdown("#### 👁️ Live Strategic R&D Intelligence Preview")
+    st.markdown("#### 👁️ Live Strategic R&D & Decision-Makers Intelligence Preview")
     st.components.v1.html(rd_report_html, height=960, scrolling=True)
