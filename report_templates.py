@@ -1,6 +1,5 @@
 import html
 from datetime import datetime
-from urllib.parse import quote_plus
 import pandas as pd
 import plotly.express as px
 
@@ -17,9 +16,6 @@ def build_executive_visit_report_html(
     df_subfields_all: pd.DataFrame,
     df_venues_target: pd.DataFrame,
     df_publishers_all: pd.DataFrame,
-    df_cited_pubs_target: pd.DataFrame,
-    df_cited_venues_target: pd.DataFrame,
-    cited_sample_count: int,
     catalog_issn_set: set,
     drilldown_field_name: str,
     year_range: tuple,
@@ -138,15 +134,6 @@ def build_executive_visit_report_html(
             f"Institutional <em>h</em>-index stands at <strong>{int(leader_row['h-index'])}</strong> with "
             f"<strong>{leader_row['2-Yr Mean Citedness']}</strong> citations per paper (2-yr mean) and "
             f"<strong>{leader_row['OA Share (%)']}%</strong> Open Access share."
-        )
-
-    cited_insight = ""
-    if not df_cited_pubs_target.empty:
-        top_cp = df_cited_pubs_target.iloc[0]
-        cited_insight = (
-            f"<li><strong>Content Consumption Signal ({esc(target_org)}):</strong> Bibliography analysis of "
-            f"{cited_sample_count} recent works shows researchers cite <strong>{esc(str(top_cp['Publisher']))}</strong> "
-            f"most frequently ({int(top_cp['Citations in Bibliographies']):,} cited references).</li>"
         )
 
     fig_pie = px.pie(
@@ -311,26 +298,6 @@ def build_executive_visit_report_html(
         fig_pub = px.bar(title="No publisher data available")
     pub_json = fig_pub.to_json()
 
-    if not df_cited_pubs_target.empty:
-        fig_cpub = px.bar(
-            df_cited_pubs_target.head(10),
-            x="Citations in Bibliographies",
-            y="Publisher",
-            orientation="h",
-            color_discrete_sequence=["#0D9488"],
-        )
-        fig_cpub.update_layout(
-            yaxis=dict(autorange="reversed", title="", tickfont=dict(size=10.5), automargin=True),
-            xaxis=dict(title=dict(text=f"Cited References (Sample: {cited_sample_count} Papers)", standoff=10)),
-            margin=dict(t=15, b=55, l=220, r=20),
-            height=360,
-            paper_bgcolor="white",
-            plot_bgcolor="#F8FAFC",
-        )
-    else:
-        fig_cpub = px.bar(title="No cited bibliography metadata available")
-    cpub_json = fig_cpub.to_json()
-
     scorecard_rows_html = ""
     for idx, r in ranked_summary.iterrows():
         org_n = str(r["Organization"])
@@ -423,7 +390,7 @@ def build_executive_visit_report_html(
     venue_rows_html = ""
     matched_venues = 0
     if not df_venues_target.empty:
-        for idx, vr in df_venues_target.head(15).iterrows():
+        for idx, vr in df_venues_target.head(20).iterrows():
             v_issns = set(vr.get("All_ISSNs") or [])
             if vr.get("ISSN") and vr["ISSN"] != "—":
                 v_issns.add(str(vr["ISSN"]).upper())
@@ -450,35 +417,9 @@ def build_executive_visit_report_html(
     else:
         venue_rows_html = '<tr><td colspan="7" style="text-align:center;color:#64748B;">No venue metadata available.</td></tr>'
 
-    cited_venue_rows_html = ""
-    if not df_cited_venues_target.empty:
-        for idx, cvr in df_cited_venues_target.head(15).iterrows():
-            cv_issns = set(cvr.get("All_ISSNs") or [])
-            if cvr.get("ISSN") and cvr["ISSN"] != "—":
-                cv_issns.add(str(cvr["ISSN"]).upper())
-            is_cat_match = bool(catalog_issn_set and (cv_issns & catalog_issn_set))
-            tr_bg = 'style="background:#ECFDF5;"' if is_cat_match else ""
-            fit_badge = (
-                '<span style="background:#16A34A;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;">CATALOG MATCH</span>'
-                if is_cat_match
-                else ("—" if not catalog_issn_set else "Prospect")
-            )
-            cited_venue_rows_html += f"""
-            <tr {tr_bg}>
-                <td>{idx+1}</td>
-                <td><strong>{esc(str(cvr['Cited Journal / Book Series']))}</strong></td>
-                <td>{esc(str(cvr['ISSN']))}</td>
-                <td>{esc(str(cvr['Publisher']))}</td>
-                <td style="text-align:right;font-weight:700;">{int(cvr['Citations in Bibliographies']):,}</td>
-                <td style="text-align:center;">{fit_badge}</td>
-            </tr>
-            """
-    else:
-        cited_venue_rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;">No cited bibliography venue data available.</td></tr>'
-
     catalog_summary_banner = ""
     if catalog_issn_set and not df_venues_target.empty:
-        top_n_cnt = min(len(df_venues_target), 15)
+        top_n_cnt = min(len(df_venues_target), 20)
         catalog_summary_banner = (
             f'<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-left:4px solid #16A34A;'
             f'padding:10px 14px;border-radius:6px;margin-bottom:12px;font-size:12.5px;color:#065F46;">'
@@ -629,7 +570,7 @@ def build_executive_visit_report_html(
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Executive Research Intelligence Briefing</strong> — Charts, subject bifurcation, publisher mix, cited content demand & PDF</span>
+    <span><strong>Executive Research Intelligence Briefing</strong> — Charts, subject bifurcation, publisher mix & print-ready PDF</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
@@ -655,7 +596,6 @@ def build_executive_visit_report_html(
           <li>{peer_insight}</li>
           <li>{impact_insight}</li>
           <li>{top_domain_insight}</li>
-          {cited_insight}
         </ul>
       </div>
 
@@ -730,9 +670,9 @@ def build_executive_visit_report_html(
       </table>
 
       <div class="page-break"></div>
-      <h2 class="sec-head">🏢 Outgoing Publishing Share & Top Publishing Venues ({esc(target_org)})</h2>
+      <h2 class="sec-head">🏢 Publisher Market Share & Top Publishing Venues ({esc(target_org)})</h2>
       <div class="chart-card" style="margin-bottom:18px;">
-        <h3>📊 Top 10 Publishers Where Selected Organizations Publish</h3>
+        <h3>📊 Top 10 Publishers by Output Across Selected Organizations</h3>
         <div id="chart_pub" style="width:100%;height:400px;"></div>
       </div>
 
@@ -741,7 +681,7 @@ def build_executive_visit_report_html(
         <thead>
           <tr>
             <th style="width:36px;">#</th>
-            <th>Top Publishing Venues ({esc(target_org)})</th>
+            <th>Top Journals, Proceedings & Book Series ({esc(target_org)})</th>
             <th style="width:90px;">ISSN</th>
             <th style="width:100px;">Type</th>
             <th>Publisher</th>
@@ -752,28 +692,8 @@ def build_executive_visit_report_html(
         <tbody>{venue_rows_html}</tbody>
       </table>
 
-      <h2 class="sec-head">📖 Incoming Content Consumption: Most Cited Publishers & Journals ({esc(target_org)})</h2>
-      <div class="chart-card" style="margin-bottom:18px;">
-        <h3>📊 Top 10 Publishers Cited in {esc(target_org)} Bibliographies (Sample: {cited_sample_count} Recent Works)</h3>
-        <div id="chart_cpub" style="width:100%;height:360px;"></div>
-      </div>
-
-      <table>
-        <thead>
-          <tr>
-            <th style="width:36px;">#</th>
-            <th>Most Cited Journals & Book Series ({esc(target_org)} Reference Lists)</th>
-            <th style="width:90px;">ISSN</th>
-            <th>Publisher</th>
-            <th style="text-align:right;width:110px;">Cited Refs</th>
-            <th style="text-align:center;width:105px;">Catalog Fit</th>
-          </tr>
-        </thead>
-        <tbody>{cited_venue_rows_html}</tbody>
-      </table>
-
       <div class="footer-note">
-        <span>Data powered by OpenAlex (ROR-verified institutional roll-up & bibliography reference graph). Individual researcher records omitted per executive report configuration.</span>
+        <span>Data powered by OpenAlex (ROR-verified institutional roll-up). Individual researcher records omitted per executive report configuration.</span>
         <span>Generated on {today_str}.</span>
       </div>
     </div>
@@ -787,7 +707,6 @@ def build_executive_visit_report_html(
   const subjSpec = {subj_json};
   const sfSpec = {sf_json};
   const pubSpec = {pub_json};
-  const cpubSpec = {cpub_json};
 
   Plotly.newPlot('chart_pie', pieSpec.data, pieSpec.layout, cfg);
   Plotly.newPlot('chart_line', lineSpec.data, lineSpec.layout, cfg);
@@ -795,10 +714,9 @@ def build_executive_visit_report_html(
   Plotly.newPlot('chart_subj', subjSpec.data, subjSpec.layout, cfg);
   Plotly.newPlot('chart_sf', sfSpec.data, sfSpec.layout, cfg);
   Plotly.newPlot('chart_pub', pubSpec.data, pubSpec.layout, cfg);
-  Plotly.newPlot('chart_cpub', cpubSpec.data, cpubSpec.layout, cfg);
 
   window.addEventListener('beforeprint', () => {{
-    ['chart_pie', 'chart_line', 'chart_oa', 'chart_subj', 'chart_sf', 'chart_pub', 'chart_cpub'].forEach(id => {{
+    ['chart_pie', 'chart_line', 'chart_oa', 'chart_subj', 'chart_sf', 'chart_pub'].forEach(id => {{
       const el = document.getElementById(id);
       if (el) Plotly.Plots.resize(el);
     }});
@@ -821,8 +739,7 @@ def build_strategic_rd_report_html(
     """
     Separate dedicated executive report revealing where a corporate R&D lab or university
     is focusing its investments: surging niche topics with clickable supporting DOI references,
-    active grant funders, external co-publishing partners, and non-journal R&D artifacts
-    (datasets, technical standards, and patent registry links).
+    active grant funders, and external co-publishing partners.
     """
     esc = html.escape
     today_str = datetime.now().strftime("%d %B %Y")
@@ -832,9 +749,6 @@ def build_strategic_rd_report_html(
     topic_refs_map = intel_bundle.get("topic_refs_map") or {}
     df_funders = intel_bundle["df_funders"]
     df_partners = intel_bundle["df_partners"]
-    df_artifacts = intel_bundle.get("df_artifacts") if intel_bundle.get("df_artifacts") is not None else pd.DataFrame()
-    datasets_cnt = int(intel_bundle.get("datasets_count") or 0)
-    standards_cnt = int(intel_bundle.get("standards_count") or 0)
 
     stats = target_details.get("summary_stats") or {}
     all_works = int(target_details.get("works_count") or 0)
@@ -843,11 +757,6 @@ def build_strategic_rd_report_html(
 
     early_col = f"Earlier ({early_r[0]}–{early_r[1]})"
     recent_col = f"Recent ({recent_r[0]}–{recent_r[1]})"
-
-    q_org = quote_plus(target_org)
-    gp_url = f"https://patents.google.com/?assignee={q_org}"
-    esp_url = f"https://worldwide.espacenet.com/patent/search?q=pa%3D%22{q_org}%22"
-    lens_url = f"https://www.lens.org/lens/search/patent/list?q=applicant.name%3A%22{q_org}%22"
 
     bet_bullets = []
     if not df_topics.empty:
@@ -866,17 +775,11 @@ def build_strategic_rd_report_html(
     else:
         bet_bullets.append("Insufficient multi-year topic split data to compute velocity signals.")
 
-    if datasets_cnt > 0 or standards_cnt > 0:
-        bet_bullets.append(
-            f"<strong>Non-Journal R&D Artifacts:</strong> Indexed <strong>{datasets_cnt:,} datasets</strong> and "
-            f"<strong>{standards_cnt:,} technical standards</strong> during {year_range[0]}–{year_range[1]}."
-        )
-
     if not df_funders.empty:
         top_funder = df_funders.iloc[0]
         bet_bullets.append(
             f"<strong>Primary Funding Money Trail:</strong> <strong>{esc(str(top_funder['Funding Agency / Sponsor']))}</strong> "
-            f"is the top acknowledged sponsor ({int(top_funder['Funded Publications']):,} funded works)."
+            f"is the top acknowledged sponsor ({int(top_funder['Funded Publications']):,} funded works), indicating active grant-backed capital deployment."
         )
 
     if not df_partners.empty:
@@ -1000,29 +903,6 @@ def build_strategic_rd_report_html(
     else:
         topic_rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;">No emerging topic velocity data available.</td></tr>'
 
-    artifact_rows_html = ""
-    if not df_artifacts.empty:
-        for idx, ar in df_artifacts.head(12).iterrows():
-            a_url = esc(str(ar.get("URL") or ""))
-            a_title = esc(str(ar.get("Title") or "Untitled"))
-            title_cell = (
-                f'<a href="{a_url}" target="_blank" style="color:#1D4ED8;text-decoration:none;"><strong>{a_title}</strong> ↗</a>'
-                if a_url
-                else f"<strong>{a_title}</strong>"
-            )
-            artifact_rows_html += f"""
-            <tr>
-                <td>{idx+1}</td>
-                <td>{esc(str(ar['Artifact Type']))}</td>
-                <td>{title_cell}</td>
-                <td>{esc(str(ar['Topic']))}</td>
-                <td style="text-align:center;">{esc(str(ar['Year']))}</td>
-                <td style="text-align:right;">{int(ar['Citations']):,}</td>
-            </tr>
-            """
-    else:
-        artifact_rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;">No datasets or technical standards indexed in OpenAlex for this filter window.</td></tr>'
-
     funder_rows_html = ""
     if not df_funders.empty:
         for idx, fr in df_funders.head(15).iterrows():
@@ -1139,30 +1019,6 @@ def build_strategic_rd_report_html(
   .signal-box h3 {{ margin: 0 0 8px 0; font-size: 14.5px; color: #1E3A8A; }}
   .signal-box ul {{ margin: 0; padding-left: 18px; font-size: 13px; color: #1E293B; }}
   .signal-box li {{ margin-bottom: 5px; }}
-  .patent-bar {{
-    background: #F8FAFC;
-    border: 1px solid #CBD5E1;
-    border-left: 5px solid #0D9488;
-    border-radius: 8px;
-    padding: 12px 16px;
-    margin-bottom: 20px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-  }}
-  .patent-links a {{
-    display: inline-block;
-    background: #0F172A;
-    color: #FFFFFF;
-    text-decoration: none;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    font-weight: 600;
-    margin-left: 6px;
-  }}
   .chart-card {{ border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 14px; background: #FFFFFF; margin-bottom: 20px; }}
   .chart-card h3 {{ margin: 0 0 6px 0; font-size: 13.5px; color: #0F172A; border-bottom: 1px solid #E2E8F0; padding-bottom: 6px; }}
   .two-col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 20px; }}
@@ -1192,7 +1048,7 @@ def build_strategic_rd_report_html(
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, datasets/standards, patents & funding</span>
+    <span><strong>Strategic R&D Focus & Emerging Bets Report</strong> — Niche topic velocity, supporting DOIs, grant funding & alliances</span>
     <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
   </div>
 
@@ -1200,7 +1056,7 @@ def build_strategic_rd_report_html(
     <div class="hero">
       <div class="hero-badge">{esc(target_category)} Sector • R&D Investment & Commercial Focus Signal</div>
       <h1>{esc(target_org)}</h1>
-      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Datasets/Standards, Patent Lookups & Grant Trails ({year_range[0]}–{year_range[1]} • Domain: {esc(field_scope_label)})</p>
+      <p class="hero-sub">Allied Technology & Medical Expansion Signals, Supporting Citations & Grant Trails ({year_range[0]}–{year_range[1]} • Domain: {esc(field_scope_label)})</p>
       <div class="hero-meta">
         <span>Prepared by: <strong>{esc(prepared_by)}</strong></span>
         <span>Date: <strong>{today_str}</strong> • Scope: {'Parent + Affiliated Centres' if include_children else 'Parent ROR Entity'}</span>
@@ -1220,32 +1076,20 @@ def build_strategic_rd_report_html(
           <div class="kpi-sub">Mean cites per recent paper</div>
         </div>
         <div class="kpi-box" style="border-top-color:#7C3AED;">
-          <div class="kpi-lbl">Datasets & Standards</div>
-          <div class="kpi-val">{datasets_cnt + standards_cnt:,}</div>
-          <div class="kpi-sub">{datasets_cnt:,} datasets • {standards_cnt:,} standards</div>
+          <div class="kpi-lbl">Active Grant Sponsors</div>
+          <div class="kpi-val">{len(df_funders)}</div>
+          <div class="kpi-sub">Top funders indexed</div>
         </div>
         <div class="kpi-box" style="border-top-color:#D97706;">
-          <div class="kpi-lbl">Funders & R&D Partners</div>
-          <div class="kpi-val">{len(df_funders)} / {len(df_partners)}</div>
-          <div class="kpi-sub">Top funders / co-dev partners</div>
+          <div class="kpi-lbl">External R&D Partners</div>
+          <div class="kpi-val">{len(df_partners)}</div>
+          <div class="kpi-sub">Co-publishing organizations</div>
         </div>
       </div>
 
       <div class="signal-box">
         <h3>🧭 Strategic R&D Direction & Product Positioning Signals</h3>
         <ul>{bullets_html}</ul>
-      </div>
-
-      <div class="patent-bar">
-        <div>
-          <strong style="font-size:13px;color:#0F172A;">🔬 Global Patent Filings & IP Registry Lookup ({esc(target_org)})</strong>
-          <div style="font-size:11.5px;color:#475569;">Inspect granted patents, pending applications, and CPC technology classes across global patent offices:</div>
-        </div>
-        <div class="patent-links">
-          <a href="{gp_url}" target="_blank">Google Patents ↗</a>
-          <a href="{esp_url}" target="_blank" style="background:#1D4ED8;">Espacenet (EPO/IPO) ↗</a>
-          <a href="{lens_url}" target="_blank" style="background:#0D9488;">Lens.org Patents ↗</a>
-        </div>
       </div>
 
       <div class="chart-card">
@@ -1269,21 +1113,6 @@ def build_strategic_rd_report_html(
       </table>
 
       <div class="page-break"></div>
-      <h2 class="sec-head">🧪 Non-Journal R&D Artifacts: Datasets & Technical Standards ({year_range[0]}–{year_range[1]})</h2>
-      <table>
-        <thead>
-          <tr>
-            <th style="width:36px;">#</th>
-            <th style="width:95px;">Type</th>
-            <th>Dataset / Standard Title</th>
-            <th>Research Topic</th>
-            <th style="text-align:center;width:65px;">Year</th>
-            <th style="text-align:right;width:80px;">Citations</th>
-          </tr>
-        </thead>
-        <tbody>{artifact_rows_html}</tbody>
-      </table>
-
       <div class="two-col">
         <div class="chart-card">
           <h3>💰 Active Grant Funders & Sponsors</h3>
@@ -1325,7 +1154,7 @@ def build_strategic_rd_report_html(
       </div>
 
       <div class="footer-note">
-        <span>Data powered by OpenAlex (4,516-Topic Taxonomy, DataCite/Standards Index, Funders Graph & ROR Co-Authorship Network).</span>
+        <span>Data powered by OpenAlex (4,516-Topic Taxonomy, Funders Graph & ROR Co-Authorship Network).</span>
         <span>Generated on {today_str} for strategic product & sales intelligence.</span>
       </div>
     </div>
