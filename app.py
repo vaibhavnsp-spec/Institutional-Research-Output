@@ -112,7 +112,6 @@ PLOTLY_CONFIG = {
     "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
 }
 
-# iGroup Asia-Pacific Territories & Key Global Research Markets (ISO 3166-1 alpha-2)
 COUNTRY_OPTIONS = {
     "🇮🇳 India (IN)": ("IN", "India"),
     "🇦🇺 Australia (AU)": ("AU", "Australia"),
@@ -580,7 +579,159 @@ def fetch_top_venues_and_publishers(
 
 
 # -----------------------------------------------------------------------------
-# STRATEGIC R&D FOCUS & SUPPORTING REFERENCES HELPERS (100% OPENALEX)
+# CITED PUBLISHERS & CONTENT CONSUMPTION (REFERENCED_WORKS ROLL-UP)
+# -----------------------------------------------------------------------------
+def _resolve_referenced_works_to_publishers_and_venues(
+    ref_weight_map: dict,
+    api_key_str: str = "",
+    max_unique_refs: int = 800,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Resolve weighted OpenAlex cited work IDs (W...) in batches of 100
+    to aggregate which Publishers and Journals/Book Series are cited most.
+    """
+    if not ref_weight_map:
+        return pd.DataFrame(), pd.DataFrame()
+
+    sorted_refs = sorted(ref_weight_map.items(), key=lambda x: x[1], reverse=True)[:max_unique_refs]
+    top_ref_ids = [r[0] for r in sorted_refs]
+    batches = [top_ref_ids[i : i + 100] for i in range(0, len(top_ref_ids), 100)]
+
+    def _fetch_ref_batch(batch_ids: list):
+        pipe_str = "|".join(batch_ids)
+        return oa_get(
+            "/works",
+            {
+                "filter": f"ids.openalex:{pipe_str}",
+                "per_page": 100,
+                "select": "id,primary_location",
+            },
+            api_key_override=api_key_str,
+        )
+
+    pub_counts = {}
+    venue_counts = {}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_fetch_ref_batch, b) for b in batches]
+        for fut in as_completed(futures):
+            res = fut.result()
+            for w in res.get("results", []):
+                wid = (w.get("id") or "").replace("https://openalex.org/", "")
+                weight = ref_weight_map.get(wid, 1)
+                src = (w.get("primary_location") or {}).get("source") or {}
+                v_name = (src.get("display_name") or "").strip()
+                p_name = (src.get("host_organization_name") or "").strip()
+                issn_l = src.get("issn_l") or ""
+                all_issns = [x.upper() for x in (src.get("issn") or [])]
+
+                if p_name:
+                    pub_counts[p_name] = pub_counts.get(p_name, 0) + weight
+                elif v_name:
+                    pub_counts["Independent / Society / Other"] = pub_counts.get("Independent / Society / Other", 0) + weight
+
+                if v_name:
+                    if v_name not in venue_counts:
+                        venue_counts[v_name] = {
+                            "Cited Journal / Book Series": v_name,
+                            "ISSN": issn_l or (all_issns[0] if all_issns else "—"),
+                            "All_ISSNs": all_issns,
+                            "Publisher": p_name or "Independent / Other",
+                            "Citations in Bibliographies": weight,
+                        }
+                    else:
+                        venue_counts[v_name]["Citations in Bibliographies"] += weight
+
+    df_cpubs = pd.DataFrame(
+        [{"Publisher": k, "Citations in Bibliographies": v} for k, v in pub_counts.items()]
+    )
+    if not df_cpubs.empty:
+        total_c = max(int(df_cpubs["Citations in Bibliographies"].sum()), 1)
+        df_cpubs = df_cpubs.sort_values("Citations in Bibliographies", ascending=False).head(15).reset_index(drop=True)
+        df_cpubs["Share of Cited Refs (%)"] = (df_cpubs["Citations in Bibliographies"] / total_c * 100).round(1)
+
+    df_cvenues = pd.DataFrame(list(venue_counts.values()))
+    if not df_cvenues.empty:
+        df_cvenues = df_cvenues.sort_values("Citations in Bibliographies", ascending=False).head(25).reset_index(drop=True)
+
+    return df_cpubs, df_cvenues
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_cited_publishers_for_institution(
+    inst_id: str,
+    year_range: tuple,
+    include_children: bool,
+    issn_filter_str: str = "",
+    field_id_filter: str = "",
+    sample_size: int = 150,
+    api_key_str: str = "",
+) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """
+    Analyze an institution's recent bibliographies (referenced_works) to identify
+    which publishers and journals its researchers cite/consume most.
+    """
+    f_str = build_works_filter(inst_id, year_range, include_children, issn_filter_str, field_id_filter)
+    data = oa_get(
+        "/works",
+        {
+            "filter": f_str,
+            "sort": "publication_year:desc",
+            "per_page": min(200, sample_size),
+            "select": "id,referenced_works",
+        },
+        api_key_override=api_key_str,
+    )
+    works = data.get("results", [])
+    ref_weights = {}
+    for w in works:
+        for rw in w.get("referenced_works") or []:
+            rid = rw.replace("https://openalex.org/", "")
+            if rid:
+                ref_weights[rid] = ref_weights.get(rid, 0) + 1
+
+    df_cpubs, df_cvenues = _resolve_referenced_works_to_publishers_and_venues(
+        ref_weights, api_key_str=api_key_str, max_unique_refs=800
+    )
+    return df_cpubs, df_cvenues, len(works)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_cited_publishers_for_author(
+    author_short_id: str,
+    sample_size: int = 80,
+    api_key_str: str = "",
+) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """
+    Analyze an individual researcher's bibliographies (referenced_works) to reveal
+    which publishers and journals that specific scientist reads and cites most.
+    """
+    data = oa_get(
+        "/works",
+        {
+            "filter": f"authorships.author.id:{author_short_id}",
+            "sort": "publication_year:desc",
+            "per_page": min(100, sample_size),
+            "select": "id,referenced_works",
+        },
+        api_key_override=api_key_str,
+    )
+    works = data.get("results", [])
+    ref_weights = {}
+    for w in works:
+        for rw in w.get("referenced_works") or []:
+            rid = rw.replace("https://openalex.org/", "")
+            if rid:
+                ref_weights[rid] = ref_weights.get(rid, 0) + 1
+
+    df_cpubs, df_cvenues = _resolve_referenced_works_to_publishers_and_venues(
+        ref_weights, api_key_str=api_key_str, max_unique_refs=600
+    )
+    return df_cpubs, df_cvenues, len(works)
+
+
+# -----------------------------------------------------------------------------
+# STRATEGIC R&D FOCUS, DATASETS/STANDARDS & SUPPORTING REFERENCES (100% OPENALEX)
 # -----------------------------------------------------------------------------
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_topic_supporting_works(
@@ -624,6 +775,74 @@ def fetch_topic_supporting_works(
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
+def fetch_non_journal_rd_artifacts(
+    inst_id: str,
+    year_range: tuple,
+    include_children: bool,
+    field_id_filter: str = "",
+    api_key_str: str = "",
+) -> tuple[pd.DataFrame, int, int]:
+    """
+    Fetch non-journal R&D artifacts indexed in OpenAlex:
+    - Datasets (type:dataset, e.g. DataCite / Zenodo / institutional data repositories)
+    - Technical Standards (type:standard, e.g. ISO / IEEE / W3C specifications)
+    """
+    base_f = build_works_filter(inst_id, year_range, include_children, "", field_id_filter)
+    data_ds = oa_get(
+        "/works",
+        {
+            "filter": f"{base_f},type:dataset",
+            "sort": "cited_by_count:desc",
+            "per_page": 10,
+            "select": "id,doi,title,publication_year,cited_by_count,primary_topic",
+        },
+        api_key_override=api_key_str,
+    )
+    data_std = oa_get(
+        "/works",
+        {
+            "filter": f"{base_f},type:standard",
+            "sort": "cited_by_count:desc",
+            "per_page": 10,
+            "select": "id,doi,title,publication_year,cited_by_count,primary_topic",
+        },
+        api_key_override=api_key_str,
+    )
+
+    ds_count = int((data_ds.get("meta") or {}).get("count") or 0)
+    std_count = int((data_std.get("meta") or {}).get("count") or 0)
+
+    rows = []
+    for w in data_std.get("results", []):
+        rows.append(
+            {
+                "Artifact Type": "Technical Standard",
+                "Title": (w.get("title") or "Untitled Standard").strip(),
+                "Topic": ((w.get("primary_topic") or {}).get("display_name") or "—"),
+                "Year": str(w.get("publication_year") or "—"),
+                "Citations": int(w.get("cited_by_count") or 0),
+                "URL": w.get("doi") or w.get("id") or "",
+            }
+        )
+    for w in data_ds.get("results", []):
+        rows.append(
+            {
+                "Artifact Type": "Research Dataset",
+                "Title": (w.get("title") or "Untitled Dataset").strip(),
+                "Topic": ((w.get("primary_topic") or {}).get("display_name") or "—"),
+                "Year": str(w.get("publication_year") or "—"),
+                "Citations": int(w.get("cited_by_count") or 0),
+                "URL": w.get("doi") or w.get("id") or "",
+            }
+        )
+
+    df_art = pd.DataFrame(rows)
+    if not df_art.empty:
+        df_art = df_art.sort_values(by=["Citations", "Year"], ascending=[False, False]).reset_index(drop=True)
+    return df_art, ds_count, std_count
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
 def fetch_strategic_rd_intelligence(
     inst_id: str,
     year_range: tuple,
@@ -633,11 +852,12 @@ def fetch_strategic_rd_intelligence(
     api_key_str: str = "",
 ) -> dict:
     """
-    Extracts 3 commercial & strategic R&D signals from OpenAlex + supporting anchor references:
+    Extracts strategic R&D signals from OpenAlex:
     1. Granular Topic Velocity (comparing earlier half vs recent half across 4,516 topics)
     2. Active Grant Funders & Funding Money Trails (group_by=funders.id)
     3. External R&D Co-Authorship Partners (group_by=authorships.institutions.id)
     4. Top 3 Supporting Reference Papers for each of the Top 10 Surging Topics
+    5. Non-Journal R&D Artifacts (Datasets & Technical Standards)
     """
     start_yr, end_yr = year_range
     span = end_yr - start_yr
@@ -660,16 +880,20 @@ def fetch_strategic_rd_intelligence(
             api_key_override=api_key_str,
         )
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         fut_early = pool.submit(_get_group, f_early, "primary_topic.id", 150)
         fut_recent = pool.submit(_get_group, f_recent, "primary_topic.id", 150)
         fut_funders = pool.submit(_get_group, f_full, "funders.id", 30)
         fut_partners = pool.submit(_get_group, f_full, "authorships.institutions.id", 40)
+        fut_artifacts = pool.submit(
+            fetch_non_journal_rd_artifacts, inst_id, year_range, include_children, field_id_filter, api_key_str
+        )
 
         res_early = fut_early.result()
         res_recent = fut_recent.result()
         res_funders = fut_funders.result()
         res_partners = fut_partners.result()
+        df_artifacts, ds_cnt, std_cnt = fut_artifacts.result()
 
     early_map = {}
     for g in res_early.get("group_by", []):
@@ -764,6 +988,9 @@ def fetch_strategic_rd_intelligence(
         "topic_refs_map": topic_refs_map,
         "df_funders": pd.DataFrame(funder_rows[:20]),
         "df_partners": pd.DataFrame(partner_rows[:20]),
+        "df_artifacts": df_artifacts,
+        "datasets_count": ds_cnt,
+        "standards_count": std_cnt,
     }
 
 
@@ -880,6 +1107,7 @@ def fetch_top_authors(
         rows.append(
             {
                 "Rank": idx,
+                "Author_ID": short_aid,
                 "Author Name": author_name,
                 "Email (from Publications)": extracted_email,
                 "h-index": int(stats.get("h_index") or 0),
@@ -914,7 +1142,6 @@ def parse_uploaded_issns(uploaded_file) -> str:
 
 
 def compact_axis_name(name: str, max_len: int = 24) -> str:
-    """Shorten long organization names for dense x-axes while keeping full names in hover/tables."""
     replacements = [
         ("Indian Institute of Technology ", "IIT "),
         ("National Institute of Technology ", "NIT "),
@@ -948,7 +1175,6 @@ if "active_country_code" not in st.session_state:
 
 
 def toggle_institute_checkbox(inst_id: str):
-    """Callback triggered when an individual ID-bound checkbox changes."""
     is_now_checked = st.session_state.get(f"chk_{inst_id}", False)
     current_list = list(st.session_state["checked_inst_ids"])
 
@@ -982,11 +1208,10 @@ with st.sidebar:
         "🏳️ Country / iGroup Territory",
         options=list(COUNTRY_OPTIONS.keys()),
         index=0,
-        help="Switch between India and any iGroup Asia-Pacific territory (Australia, China, Hong Kong, Indonesia, Japan, Malaysia, Philippines, Singapore, South Korea, Taiwan, Thailand, Vietnam, etc.) or global markets.",
+        help="Switch between India and any iGroup Asia-Pacific territory or global research markets.",
     )
     active_cc, active_country_name = COUNTRY_OPTIONS[selected_country_label]
 
-    # Reset checked organizations if user switched to a different country
     if st.session_state["active_country_code"] != active_cc:
         clear_all_selections()
         st.session_state["active_country_code"] = active_cc
@@ -1002,7 +1227,6 @@ with st.sidebar:
         "🏷️ Organization Category",
         options=list(CATEGORY_OPTIONS.keys()),
         index=0,
-        help="Filter the A–Z list by Academic, Corporate/Industry R&D, Government Labs, Healthcare, or view all together.",
     )
     allowed_types = CATEGORY_OPTIONS[selected_category_label]
 
@@ -1012,7 +1236,6 @@ with st.sidebar:
             "🏭 Corporate Industry Sector",
             options=list(CORPORATE_SECTORS.keys()),
             index=0,
-            help="Filter corporate R&D organizations by primary industry sector (IT/AI, Pharma/Biotech, Engineering, Energy, etc.).",
         )
 
     if allowed_types and not df_all_insts.empty:
@@ -1150,7 +1373,7 @@ with st.sidebar:
 
     with st.expander("🔑 Optional: OpenAlex API Key"):
         st.text_input(
-            "API Key (press Enter, then click Refresh)",
+            "API Key (saved in Secrets automatically if configured)",
             type="password",
             key="user_api_key",
         )
@@ -1234,7 +1457,7 @@ else:
 if active_view == "🏢 Top 50 Corporates":
     st.subheader(f"🏢 Top 50 {active_country_name} Corporate R&D Organizations by Industry Sector")
     st.caption(
-        f"Search and rank {active_country_name}'s highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance. Select any company to benchmark or generate a Strategic R&D Focus Report."
+        f"Search and rank {active_country_name}'s highest-publishing corporate R&D centers across IT/AI, Pharma/Biotech, Healthcare, Engineering, Chemicals/Energy, Agri-Business, and Finance."
     )
 
     df_corps = df_all_insts[df_all_insts["type_raw"] == "company"].copy() if not df_all_insts.empty else pd.DataFrame()
@@ -1432,7 +1655,7 @@ total_group_works = int(df_summary["Period Works"].sum())
 ranked_live = df_summary.sort_values("Period Works", ascending=False).reset_index(drop=True)
 
 # -----------------------------------------------------------------------------
-# ALL SELECTED ORGANIZATIONS KPI CARDS STRIP (SHOWS EVERY SELECTED INSTITUTE)
+# ALL SELECTED ORGANIZATIONS KPI CARDS STRIP
 # -----------------------------------------------------------------------------
 st.markdown(
     f"##### 📊 Key Performance Metrics Across All **{len(selected_names)}** Selected Organization(s) in {active_country_name} "
@@ -1521,14 +1744,7 @@ if active_view == "📈 Share & Trends":
                 uniformtext_minsize=10,
                 uniformtext_mode="hide",
                 showlegend=True,
-                legend=dict(
-                    orientation="v",
-                    yanchor="middle",
-                    y=0.5,
-                    xanchor="left",
-                    x=1.02,
-                    font=dict(size=11),
-                ),
+                legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02, font=dict(size=11)),
                 margin=dict(t=20, b=20, l=10, r=10),
                 height=430,
             )
@@ -1557,15 +1773,7 @@ if active_view == "📈 Share & Trends":
             fig_line.update_layout(
                 xaxis=dict(dtick=1 if num_years <= 16 else (2 if num_years <= 35 else 5)),
                 yaxis_title="Publications Count",
-                legend=dict(
-                    title="",
-                    orientation="h",
-                    yanchor="top",
-                    y=-0.18,
-                    xanchor="center",
-                    x=0.5,
-                    font=dict(size=11),
-                ),
+                legend=dict(title="", orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, font=dict(size=11)),
                 margin=dict(t=20, b=90, l=10, r=10),
                 height=430,
                 hovermode="closest",
@@ -1591,14 +1799,9 @@ if active_view == "📈 Share & Trends":
                 color="Access Model",
                 barmode="stack",
                 custom_data=["Institute"],
-                color_discrete_map={
-                    "Open Access": "#10B981",
-                    "Closed / Toll Access": "#64748B",
-                },
+                color_discrete_map={"Open Access": "#10B981", "Closed / Toll Access": "#64748B"},
             )
-            fig_oa.update_traces(
-                hovertemplate="<b>%{customdata[0]}</b><br>%{data.name}: %{y:,}<extra></extra>"
-            )
+            fig_oa.update_traces(hovertemplate="<b>%{customdata[0]}</b><br>%{data.name}: %{y:,}<extra></extra>")
             fig_oa.update_layout(
                 xaxis_title="",
                 xaxis_tickangle=-30,
@@ -1693,11 +1896,7 @@ elif active_view == "🔬 Subject Comparative":
                 color_continuous_scale="Blues",
                 labels=dict(x="Organization", y="Research Field", color="Publications"),
             )
-            fig_hm.update_layout(
-                height=500,
-                margin=dict(t=20, b=40, l=10, r=10),
-                xaxis_tickangle=-25,
-            )
+            fig_hm.update_layout(height=500, margin=dict(t=20, b=40, l=10, r=10), xaxis_tickangle=-25)
             st.plotly_chart(fig_hm, use_container_width=True, config=PLOTLY_CONFIG)
         else:
             fig_sub_bar = px.bar(
@@ -1709,21 +1908,12 @@ elif active_view == "🔬 Subject Comparative":
                 color_discrete_sequence=CHART_COLORS,
                 custom_data=["Institute"],
             )
-            fig_sub_bar.update_traces(
-                hovertemplate="<b>%{customdata[0]}</b><br>Field: %{x}<br>Works: %{y:,}<extra></extra>"
-            )
+            fig_sub_bar.update_traces(hovertemplate="<b>%{customdata[0]}</b><br>Field: %{x}<br>Works: %{y:,}<extra></extra>")
             fig_sub_bar.update_layout(
                 xaxis_title="",
                 yaxis_title="Publications",
                 xaxis_tickangle=-25,
-                legend=dict(
-                    title="",
-                    orientation="h",
-                    yanchor="top",
-                    y=-0.25,
-                    xanchor="center",
-                    x=0.5,
-                ),
+                legend=dict(title="", orientation="h", yanchor="top", y=-0.25, xanchor="center", x=0.5),
                 height=480,
                 margin=dict(t=20, b=110),
             )
@@ -1768,11 +1958,7 @@ elif active_view == "🔬 Subject Comparative":
                     hole=0.38,
                     color_discrete_sequence=px.colors.qualitative.Prism,
                 )
-                fig_target_pie.update_traces(
-                    textposition="inside",
-                    textinfo="percent",
-                    insidetextorientation="horizontal",
-                )
+                fig_target_pie.update_traces(textposition="inside", textinfo="percent", insidetextorientation="horizontal")
                 fig_target_pie.update_layout(
                     uniformtext_minsize=10,
                     uniformtext_mode="hide",
@@ -1838,21 +2024,12 @@ elif active_view == "🔬 Subject Comparative":
                     color_discrete_sequence=CHART_COLORS,
                     custom_data=["Institute"],
                 )
-                fig_sf.update_traces(
-                    hovertemplate="<b>%{customdata[0]}</b><br>Subfield: %{y}<br>Works: %{x:,}<extra></extra>"
-                )
+                fig_sf.update_traces(hovertemplate="<b>%{customdata[0]}</b><br>Subfield: %{y}<br>Works: %{x:,}<extra></extra>")
                 fig_sf.update_layout(
                     yaxis=dict(autorange="reversed", title=""),
                     xaxis_title="Publications",
                     height=460,
-                    legend=dict(
-                        title="",
-                        orientation="h",
-                        yanchor="top",
-                        y=-0.15,
-                        xanchor="center",
-                        x=0.5,
-                    ),
+                    legend=dict(title="", orientation="h", yanchor="top", y=-0.15, xanchor="center", x=0.5),
                     margin=dict(t=20, b=90),
                 )
                 st.plotly_chart(fig_sf, use_container_width=True, config=PLOTLY_CONFIG)
@@ -1861,12 +2038,12 @@ elif active_view == "🔬 Subject Comparative":
 
 
 # =============================================================================
-# VIEW 3: JOURNALS, PUBLISHERS & CATALOG FIT
+# VIEW 3: JOURNALS, PUBLISHERS & CITED CONTENT CONSUMPTION
 # =============================================================================
 elif active_view == "📚 Journals & Publishers":
-    st.subheader(f"📚 Where Researchers Publish & Publisher Share ({target_short})")
+    st.subheader(f"📚 Publishing Output & Cited Content Demand ({target_short})")
     st.caption(
-        "Helps sales & product teams identify which exact journals, book series, and publishers dominate an account—and match them against your uploaded Catalog ISSNs."
+        "Shows both where researchers publish (outgoing authorship) AND which publishers/journals they cite most in their reference lists (incoming content consumption)—matched against your Catalog ISSNs."
     )
 
     def _fetch_vp(clean_name: str, iid: str):
@@ -1879,7 +2056,7 @@ elif active_view == "📚 Journals & Publishers":
             df_p["ShortName"] = short_axis_map[clean_name]
         return clean_name, df_v, df_p
 
-    with st.spinner("Analyzing top journals, book series, and publisher share..."):
+    with st.spinner("Analyzing outgoing publishing venues, publishers & incoming cited bibliographies..."):
         vp_results = {}
         pub_frames = []
         with ThreadPoolExecutor(max_workers=min(10, len(selected_names))) as pool:
@@ -1890,6 +2067,25 @@ elif active_view == "📚 Journals & Publishers":
                 if not df_p.empty:
                     pub_frames.append(df_p)
 
+        df_cited_pubs_org, df_cited_venues_org, cited_sample_cnt = fetch_cited_publishers_for_institution(
+            selected_ids[target_short],
+            year_range,
+            include_children,
+            issn_filter_str=issn_filter_str,
+            sample_size=150,
+            api_key_str=current_api_key,
+        )
+
+    def _check_fit(row):
+        v_issns = set(row.get("All_ISSNs") or [])
+        if row.get("ISSN") and row["ISSN"] != "—":
+            v_issns.add(str(row["ISSN"]).upper())
+        if not catalog_issn_set:
+            return "Upload Catalog ISSNs"
+        return "✅ In Your Catalog" if (v_issns & catalog_issn_set) else "Prospect / Whitespace"
+
+    # --- SECTION A: OUTGOING PUBLISHING ---
+    st.markdown("### 📤 Part 1: Outgoing Authorship (Where Researchers Publish)")
     col_vp1, col_vp2 = st.columns([1.05, 1.15])
     with col_vp1:
         st.markdown("#### 🏢 Top Publishers Across Selected Organizations")
@@ -1912,13 +2108,11 @@ elif active_view == "📚 Journals & Publishers":
                 color_discrete_sequence=CHART_COLORS,
                 custom_data=["Institute"],
             )
-            fig_pub_live.update_traces(
-                hovertemplate="<b>%{customdata[0]}</b><br>Publisher: %{y}<br>Works: %{x:,}<extra></extra>"
-            )
+            fig_pub_live.update_traces(hovertemplate="<b>%{customdata[0]}</b><br>Publisher: %{y}<br>Works: %{x:,}<extra></extra>")
             fig_pub_live.update_layout(
                 yaxis=dict(autorange="reversed", title="", automargin=True),
                 xaxis_title="Publications",
-                height=440,
+                height=420,
                 legend=dict(title="", orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
                 margin=dict(t=20, b=85, l=10, r=15),
             )
@@ -1930,35 +2124,80 @@ elif active_view == "📚 Journals & Publishers":
         st.markdown(f"#### 📖 Top 25 Publishing Venues at {short_axis_map[target_short]}")
         df_target_venues = vp_results.get(target_short, pd.DataFrame()).copy()
         if not df_target_venues.empty:
-            def _check_fit(row):
-                v_issns = set(row.get("All_ISSNs") or [])
-                if row.get("ISSN") and row["ISSN"] != "—":
-                    v_issns.add(str(row["ISSN"]).upper())
-                if not catalog_issn_set:
-                    return "Upload Catalog ISSNs"
-                return "✅ In Your Catalog" if (v_issns & catalog_issn_set) else "Prospect / Whitespace"
-
             df_target_venues["Catalog Fit"] = df_target_venues.apply(_check_fit, axis=1)
             if catalog_issn_set:
                 match_cnt = int((df_target_venues["Catalog Fit"] == "✅ In Your Catalog").sum())
                 st.success(
-                    f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** venues at {target_short} match your uploaded ISSNs."
+                    f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** publishing venues match your uploaded ISSNs."
                 )
 
             disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
-            st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=390)
+            st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=370)
             st.download_button(
-                label=f"⬇️ Download Top Venues & Catalog Fit ({short_axis_map[target_short]}) CSV",
+                label=f"⬇️ Download Top Publishing Venues ({short_axis_map[target_short]}) CSV",
                 data=disp_venues.to_csv(index=False).encode("utf-8"),
-                file_name=f"top_venues_{selected_ids[target_short]}.csv",
+                file_name=f"top_publishing_venues_{selected_ids[target_short]}.csv",
                 mime="text/csv",
             )
         else:
             st.info("No publishing venue records returned for this organization.")
 
+    # --- SECTION B: INCOMING CITED CONTENT CONSUMPTION ---
+    st.divider()
+    st.markdown(
+        f"### 📥 Part 2: Incoming Content Consumption — Most Cited Publishers & Journals ({short_axis_map[target_short]})"
+    )
+    st.caption(
+        f"Analyzes the bibliography reference lists (`referenced_works`) of {cited_sample_cnt} recent publications from **{target_short}** to show which publishers and journals their researchers read and cite most."
+    )
+
+    col_cp1, col_cp2 = st.columns([1.05, 1.15])
+    with col_cp1:
+        st.markdown("#### 🏛️ Top Publishers Cited in Reference Lists")
+        if not df_cited_pubs_org.empty:
+            fig_cpub_live = px.bar(
+                df_cited_pubs_org.head(12),
+                x="Citations in Bibliographies",
+                y="Publisher",
+                orientation="h",
+                text="Citations in Bibliographies",
+                color_discrete_sequence=["#0D9488"],
+            )
+            fig_cpub_live.update_traces(textposition="outside")
+            fig_cpub_live.update_layout(
+                yaxis=dict(autorange="reversed", title="", automargin=True),
+                xaxis_title="Cited References Count",
+                height=420,
+                margin=dict(t=20, b=30, l=10, r=40),
+            )
+            st.plotly_chart(fig_cpub_live, use_container_width=True, config=PLOTLY_CONFIG)
+        else:
+            st.info("No bibliography reference data available for this organization.")
+
+    with col_cp2:
+        st.markdown(f"#### 📚 Top 25 Cited Journals & Book Series ({short_axis_map[target_short]})")
+        if not df_cited_venues_org.empty:
+            df_cv_disp = df_cited_venues_org.copy()
+            df_cv_disp["Catalog Fit"] = df_cv_disp.apply(_check_fit, axis=1)
+            if catalog_issn_set:
+                cmatch_cnt = int((df_cv_disp["Catalog Fit"] == "✅ In Your Catalog").sum())
+                st.success(
+                    f"Demand Match: **{cmatch_cnt} of Top {len(df_cv_disp)}** most-cited journals are in your Catalog ISSNs."
+                )
+            df_cv_clean = df_cv_disp.drop(columns=["All_ISSNs"])
+            st.dataframe(df_cv_clean, use_container_width=True, hide_index=True, height=370)
+            st.download_button(
+                label=f"⬇️ Download Most Cited Journals ({short_axis_map[target_short]}) CSV",
+                data=df_cv_clean.to_csv(index=False).encode("utf-8"),
+                file_name=f"most_cited_journals_{selected_ids[target_short]}.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("No cited journal records available.")
+
 
 # =============================================================================
-# VIEW 4: TOP RESEARCHERS DIRECTORY (50 / 100 / 200 / 500 + EMAILS)
+# VIEW 4: TOP RESEARCHERS DIRECTORY + INDIVIDUAL CITED PUBLISHERS INSPECTOR
 # =============================================================================
 elif active_view == "🎓 Top Researchers":
     st.subheader("🎓 Top Affiliated Researchers Leaderboard")
@@ -2014,7 +2253,6 @@ elif active_view == "🎓 Top Researchers":
     scan_emails_now = st.checkbox(
         "📧 Extract corresponding-author emails from recent publications",
         value=(author_limit <= 100),
-        help="Automatically enabled for Top 50 & 100. For Top 200–500, check this box if you want to scan publication metadata for emails.",
     )
 
     author_inst_id = selected_ids[author_inst_clean]
@@ -2077,29 +2315,75 @@ elif active_view == "🎓 Top Researchers":
             email_subtitle = "*(Email scan paused for fast loading — tick the checkbox above to extract emails)*"
 
         st.markdown(f"#### 📋 Complete Top {len(df_authors)} Researchers Directory {email_subtitle}")
+        disp_authors = df_authors.drop(columns=["Author_ID"])
         st.dataframe(
-            df_authors,
+            disp_authors,
             use_container_width=True,
             hide_index=True,
-            height=540,
+            height=500,
             column_config={
-                "ORCID": st.column_config.LinkColumn(
-                    "ORCID", display_text="ORCID ↗"
-                ),
-                "Faculty Lookup": st.column_config.LinkColumn(
-                    "Directory Search", display_text="Find Email ↗"
-                ),
-                "OpenAlex Profile": st.column_config.LinkColumn(
-                    "OpenAlex Profile", display_text="View Profile ↗"
-                ),
+                "ORCID": st.column_config.LinkColumn("ORCID", display_text="ORCID ↗"),
+                "Faculty Lookup": st.column_config.LinkColumn("Directory Search", display_text="Find Email ↗"),
+                "OpenAlex Profile": st.column_config.LinkColumn("OpenAlex Profile", display_text="View Profile ↗"),
             },
         )
         st.download_button(
-            label=f"⬇️ Download Top {len(df_authors)} Researchers ({author_inst_clean}) CSV",
-            data=df_authors.to_csv(index=False).encode("utf-8"),
-            file_name=f"top_{len(df_authors)}_authors_{author_inst_id}.csv",
+            label=f"⬇️ Download Top {len(disp_authors)} Researchers ({author_inst_clean}) CSV",
+            data=disp_authors.to_csv(index=False).encode("utf-8"),
+            file_name=f"top_{len(disp_authors)}_authors_{author_inst_id}.csv",
             mime="text/csv",
         )
+
+        # --- INDIVIDUAL RESEARCHER CITED PUBLISHERS & CONTENT CONSUMPTION ---
+        st.divider()
+        st.markdown("#### 🔍 Individual Researcher Content Consumption (Most Cited Publishers & Journals)")
+        st.caption(
+            "Select any researcher above to inspect which publishers and journals they cite most across their recent bibliographies."
+        )
+        author_choice_map = {
+            f"#{r['Rank']} {r['Author Name']} (h-index: {r['h-index']})": (r["Author_ID"], r["Author Name"])
+            for _, r in df_authors.iterrows()
+        }
+        chosen_author_label = st.selectbox(
+            "Select Researcher to Inspect Cited Publishers:",
+            options=["Choose a researcher from the list above..."] + list(author_choice_map.keys()),
+        )
+        if chosen_author_label != "Choose a researcher from the list above...":
+            sel_aid, sel_aname = author_choice_map[chosen_author_label]
+            with st.spinner(f"Scanning {sel_aname}'s bibliography reference lists..."):
+                df_acpubs, df_acvenues, a_sample_cnt = fetch_cited_publishers_for_author(
+                    sel_aid, sample_size=80, api_key_str=current_api_key
+                )
+            if not df_acpubs.empty:
+                st.caption(f"Analyzed {a_sample_cnt} recent works authored by **{sel_aname}**.")
+                ac1, ac2 = st.columns([1.0, 1.2])
+                with ac1:
+                    fig_ac = px.bar(
+                        df_acpubs.head(10),
+                        x="Citations in Bibliographies",
+                        y="Publisher",
+                        orientation="h",
+                        text="Citations in Bibliographies",
+                        color_discrete_sequence=["#2563EB"],
+                    )
+                    fig_ac.update_traces(textposition="outside")
+                    fig_ac.update_layout(
+                        title=f"Top Publishers Cited by {sel_aname}",
+                        yaxis=dict(autorange="reversed", title="", automargin=True),
+                        height=380,
+                        margin=dict(t=40, b=20, l=10, r=35),
+                    )
+                    st.plotly_chart(fig_ac, use_container_width=True, config=PLOTLY_CONFIG)
+                with ac2:
+                    st.markdown(f"**Top Journals & Book Series Cited by {sel_aname}**")
+                    st.dataframe(
+                        df_acvenues.drop(columns=["All_ISSNs"]),
+                        use_container_width=True,
+                        hide_index=True,
+                        height=350,
+                    )
+            else:
+                st.info(f"No bibliography reference links indexed for {sel_aname}.")
     else:
         st.info("No authors found for this organization and subject combination.")
 
@@ -2110,7 +2394,7 @@ elif active_view == "🎓 Top Researchers":
 elif active_view == "📄 Sales Visit Report":
     st.subheader("📄 Comprehensive Executive Visit Briefing Dossier")
     st.caption(
-        "Combines all active filters, multi-organization KPI snapshots, 6 interactive/printable charts, complete subject-wise bifurcation, subfield drill-down, top publishers & publishing venues (with Catalog Match), and peer scorecard—without individual researcher names."
+        "Combines all active filters, multi-organization KPI snapshots, interactive/printable charts, subject-wise bifurcation, subfield drill-down, outgoing publishers, and incoming cited publishers/journals—without individual researcher names."
     )
 
     rep_col1, rep_col2 = st.columns(2)
@@ -2186,7 +2470,6 @@ elif active_view == "📄 Sales Visit Report":
                 "Restrict Report Metrics to Specific Research Field:",
                 options=["All Research Fields (Full Institutional Portfolio)"] + list(available_field_map.keys()),
                 index=0,
-                help="Select a specific research field to recalculate output, YoY trends, OA %, publisher share, and subfield breakdown exclusively for that field.",
             )
         with mf4:
             default_drill_idx = 0
@@ -2208,7 +2491,7 @@ elif active_view == "📄 Sales Visit Report":
         else ""
     )
 
-    with st.spinner("Generating multi-filter charts, subject-wise bifurcation, publisher mix & executive report..."):
+    with st.spinner("Generating multi-filter charts, subject bifurcation, publisher mix & cited content report..."):
         if active_field_id:
             def _fetch_filtered_bundle(clean_name: str, iid: str):
                 details = fetch_institution_details(iid, current_api_key)
@@ -2222,10 +2505,7 @@ elif active_view == "📄 Sales Visit Report":
 
             filt_results = {}
             with ThreadPoolExecutor(max_workers=min(10, len(rep_selected_orgs))) as pool:
-                futures = [
-                    pool.submit(_fetch_filtered_bundle, cn, selected_ids[cn])
-                    for cn in rep_selected_orgs
-                ]
+                futures = [pool.submit(_fetch_filtered_bundle, cn, selected_ids[cn]) for cn in rep_selected_orgs]
                 for fut in as_completed(futures):
                     cn, iid, details, df_yr, oa_dict = fut.result()
                     filt_results[cn] = (iid, details, df_yr, oa_dict)
@@ -2360,6 +2640,16 @@ elif active_view == "📄 Sales Visit Report":
                     rep_pub_frames.append(df_p)
         df_rep_pubs_all = pd.concat(rep_pub_frames, ignore_index=True) if rep_pub_frames else pd.DataFrame()
 
+        df_rep_cpubs, df_rep_cvenues, rep_cited_sample = fetch_cited_publishers_for_institution(
+            selected_ids[effective_target],
+            year_range,
+            include_children,
+            issn_filter_str=issn_filter_str,
+            field_id_filter=active_field_id,
+            sample_size=150,
+            api_key_str=current_api_key,
+        )
+
         active_filters_list = [
             f"Country: {active_country_name} ({active_cc})",
             f"Sector Filter: {selected_category_label.split('(')[0].strip()}",
@@ -2384,6 +2674,9 @@ elif active_view == "📄 Sales Visit Report":
             df_subfields_all=df_rep_subfields,
             df_venues_target=rep_target_venues,
             df_publishers_all=df_rep_pubs_all,
+            df_cited_pubs_target=df_rep_cpubs,
+            df_cited_venues_target=df_rep_cvenues,
+            cited_sample_count=rep_cited_sample,
             catalog_issn_set=catalog_issn_set,
             drilldown_field_name=rep_drill_field,
             year_range=year_range,
@@ -2407,12 +2700,12 @@ elif active_view == "📄 Sales Visit Report":
 
 
 # =============================================================================
-# VIEW 6: STRATEGIC R&D FOCUS & COMMERCIAL BETS REPORT (WITH REFERENCES)
+# VIEW 6: STRATEGIC R&D FOCUS, DATASETS/STANDARDS & PATENTS REPORT
 # =============================================================================
 elif active_view == "🚀 Strategic R&D Focus":
     st.subheader(f"🚀 Strategic R&D Focus & Commercial Investment Signals: {target_short}")
     st.caption(
-        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity (earlier vs. recent years), supporting DOI citations, acknowledged grant funding agencies, and external corporate/academic partners."
+        "Dedicated intelligence report tracking where an organization is actively focusing its R&D—using OpenAlex's 4,516-topic velocity, supporting DOI citations, non-journal datasets & technical standards, global patent assignee lookups, acknowledged grant funders, and external R&D partners."
     )
 
     rd_col1, rd_col2, rd_col3 = st.columns([1.05, 1.0, 1.05])
@@ -2453,7 +2746,7 @@ elif active_view == "🚀 Strategic R&D Focus":
 
     rd_field_id = rd_field_opts[rd_field_choice]
 
-    with st.spinner(f"Analyzing niche topic acceleration, supporting references, grant funders & R&D partners for {rd_org}..."):
+    with st.spinner(f"Analyzing niche topic acceleration, datasets/standards, grant funders & R&D partners for {rd_org}..."):
         rd_details = fetch_institution_details(rd_inst_id, current_api_key)
         rd_bundle = fetch_strategic_rd_intelligence(
             rd_inst_id,
