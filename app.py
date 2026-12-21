@@ -2265,7 +2265,7 @@ elif active_view == "🎓 Top Researchers":
         else f"Loading Top {author_limit} researchers for {author_inst_clean}..."
     )
 
- with st.spinner(spinner_msg):
+        with st.spinner(spinner_msg):
         df_authors = fetch_top_authors(
             author_inst_id,
             inst_display_name=author_inst_clean,
