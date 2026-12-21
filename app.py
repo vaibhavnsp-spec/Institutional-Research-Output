@@ -2042,10 +2042,53 @@ elif active_view == "🔬 Subject Comparative":
 # VIEW 3: JOURNALS, PUBLISHERS & CITED CONTENT CONSUMPTION
 # =============================================================================
 elif active_view == "📚 Journals & Publishers":
+    elif active_view == "📚 Journals & Publishers":
     st.subheader(f"📚 Publishing Output & Cited Content Demand ({target_short})")
     st.caption(
-        "Shows both where researchers publish (outgoing authorship) AND which publishers/journals they cite most in their reference lists (incoming content consumption)—matched against your Catalog ISSNs."
+        "Shows both where researchers publish (outgoing authorship) AND which publishers/journals they cite most in their reference lists (incoming content consumption)—matched against your Catalog ISSNs and enriched with Scite Smart Citations."
     )
+
+    def _enrich_df_with_scite(df_in: pd.DataFrame) -> pd.DataFrame:
+        """Add Scite Smart Citation columns (Supporting / Contrasting / Mentioning) using journal ISSN."""
+        if df_in.empty or "ISSN" not in df_in.columns:
+            return df_in
+        df_out = df_in.copy()
+        unique_issns = [
+            str(x).strip() for x in df_out["ISSN"].dropna().unique()
+            if str(x).strip() not in ("", "—", "None")
+        ]
+        if not unique_issns:
+            df_out["Scite Supporting"] = "—"
+            df_out["Scite Contrasting"] = "—"
+            df_out["Scite Mentioning"] = "—"
+            return df_out
+
+        tally_map = {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(get_journal_tallies, issn): issn for issn in unique_issns}
+            for fut in as_completed(futs):
+                issn = futs[fut]
+                try:
+                    tally_map[issn] = fut.result() or {}
+                except Exception:
+                    tally_map[issn] = {}
+
+        sup_col, con_col, men_col = [], [], []
+        for val in df_out["ISSN"]:
+            t = tally_map.get(str(val).strip(), {})
+            if t and t.get("totalCites", 0) > 0:
+                sup_col.append(f"{t['totalSupportingCites']:,}")
+                con_col.append(f"{t['totalContrastingCites']:,}")
+                men_col.append(f"{t['totalMentioningCites']:,}")
+            else:
+                sup_col.append("—")
+                con_col.append("—")
+                men_col.append("—")
+
+        df_out["Scite Supporting"] = sup_col
+        df_out["Scite Contrasting"] = con_col
+        df_out["Scite Mentioning"] = men_col
+        return df_out
 
     def _fetch_vp(clean_name: str, iid: str):
         df_v, df_p = fetch_top_venues_and_publishers(
@@ -2132,7 +2175,8 @@ elif active_view == "📚 Journals & Publishers":
                     f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** publishing venues match your uploaded ISSNs."
                 )
 
-            disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
+            with st.spinner("Fetching Scite Smart Citations for journals..."):
+                disp_venues = _enrich_df_with_scite(df_target_venues.drop(columns=["Source_ID", "All_ISSNs"]))
             st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=370)
             st.download_button(
                 label=f"⬇️ Download Top Publishing Venues ({short_axis_map[target_short]}) CSV",
@@ -2185,7 +2229,8 @@ elif active_view == "📚 Journals & Publishers":
                 st.success(
                     f"Demand Match: **{cmatch_cnt} of Top {len(df_cv_disp)}** most-cited journals are in your Catalog ISSNs."
                 )
-            df_cv_clean = df_cv_disp.drop(columns=["All_ISSNs"])
+            with st.spinner("Fetching Scite Smart Citations for cited journals..."):
+                df_cv_clean = _enrich_df_with_scite(df_cv_disp.drop(columns=["All_ISSNs"]))
             st.dataframe(df_cv_clean, use_container_width=True, hide_index=True, height=370)
             st.download_button(
                 label=f"⬇️ Download Most Cited Journals ({short_axis_map[target_short]}) CSV",
@@ -2193,6 +2238,8 @@ elif active_view == "📚 Journals & Publishers":
                 file_name=f"most_cited_journals_{selected_ids[target_short]}.csv",
                 mime="text/csv",
             )
+        else:
+            st.info("No cited journal records available.")
         else:
             st.info("No cited journal records available.")
 
