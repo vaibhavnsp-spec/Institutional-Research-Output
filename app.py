@@ -32,95 +32,35 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    /* 1. Cleaner page padding & background */
-    .block-container {
-        padding-top: 1.6rem !important;
-        padding-bottom: 2rem !important;
-        max-width: 1400px;
-    }
-
-    /* 2. Hide default Streamlit clutter (Deploy button & footer) */
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    .stDeployButton {display: none !important;}
-
-    /* 3. Executive Header Banner */
-    .main-header {
-        background: linear-gradient(135deg, #0B2D56 0%, #154C8F 100%);
-        color: #FFFFFF !important;
-        padding: 1.25rem 1.75rem;
-        border-radius: 12px;
-        font-size: 1.55rem;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-        margin-bottom: 0.45rem;
-        box-shadow: 0 4px 12px rgba(11, 45, 86, 0.14);
-        border-left: 6px solid #38BDF8;
-    }
-
-    /* 4. Pill-Style Top Navigation Tabs */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-        background-color: #EFF4F9;
-        padding: 6px;
-        border-radius: 12px;
-        border: 1px solid #DDE6F0;
-        flex-wrap: wrap;
-    }
-    .stTabs [data-baseweb="tab"] {
-        height: 40px;
-        padding: 0 18px;
-        background-color: transparent;
-        border-radius: 8px;
-        border: none;
-        color: #334155;
-        font-size: 0.90rem;
-        font-weight: 600;
-        transition: all 0.18s ease;
-    }
-    .stTabs [data-baseweb="tab"]:hover {
-        background-color: #FFFFFF;
-        color: #0F3D73;
-        box-shadow: 0 1px 4px rgba(15, 61, 115, 0.08);
-    }
-    .stTabs [aria-selected="true"] {
-        background-color: #0F3D73 !important;
-        color: #FFFFFF !important;
-        box-shadow: 0 2px 6px rgba(15, 61, 115, 0.22);
-    }
-    /* Remove default red underline under active tab */
-    .stTabs [data-baseweb="tab-highlight"] {
-        display: none !important;
-    }
-    .stTabs [data-baseweb="tab-border"] {
-        display: none !important;
-    }
-
-    /* 5. KPI Metric Cards */
-    [data-testid="stMetric"] {
+    /* 7. Restore Organization KPI Cards (Horizontal Layout) */
+    .org-kpi-card {
         background-color: #FFFFFF;
         border: 1px solid #E2E8F0;
-        border-radius: 10px;
-        padding: 14px 16px;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-        transition: box-shadow 0.18s ease;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
     }
-    [data-testid="stMetric"]:hover {
-        box-shadow: 0 4px 12px rgba(15, 61, 115, 0.09);
+    .org-kpi-card.focus-card {
+        border: 1.5px solid #0F3D73;
+        background-color: #F4F8FD;
+        box-shadow: 0 4px 12px rgba(15, 61, 115, 0.12);
     }
-    [data-testid="stMetricLabel"] {
-        font-weight: 600;
-        color: #64748B !important;
-        font-size: 0.85rem;
+    .org-kpi-card > div:last-child {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+        gap: 12px;
+        align-items: start;
     }
-    [data-testid="stMetricValue"] {
+    .org-kpi-card > div:first-child {
         font-weight: 700;
-        color: #0F294A !important;
-    }
-
-    /* 6. Subtle Sidebar Polish */
-    [data-testid="stSidebar"] {
-        border-right: 1px solid #E2E8F0;
+        color: #0F294A;
+        font-size: 0.98rem;
+        border-bottom: 1px solid #E2E8F0;
+        padding-bottom: 8px;
     }
     </style>
     """,
