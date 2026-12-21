@@ -2186,8 +2186,7 @@ elif active_view == "📚 Journals & Publishers":
                 st.success(
                     f"Demand Match: **{cmatch_cnt} of Top {len(df_cv_disp)}** most-cited journals are in your Catalog ISSNs."
                 )
-            with st.spinner("Fetching Scite Smart Citations for cited journals..."):
-                df_cv_clean = _enrich_df_with_scite(df_cv_disp.drop(columns=["All_ISSNs"]))
+            df_cv_clean = df_cv_disp.drop(columns=["All_ISSNs"])
             st.dataframe(df_cv_clean, use_container_width=True, hide_index=True, height=370)
             st.download_button(
                 label=f"⬇️ Download Most Cited Journals ({short_axis_map[target_short]}) CSV",
@@ -2195,8 +2194,6 @@ elif active_view == "📚 Journals & Publishers":
                 file_name=f"most_cited_journals_{selected_ids[target_short]}.csv",
                 mime="text/csv",
             )
-        else:
-            st.info("No cited journal records available.")
         else:
             st.info("No cited journal records available.")
 
