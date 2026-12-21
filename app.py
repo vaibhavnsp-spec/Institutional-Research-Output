@@ -2042,7 +2042,6 @@ elif active_view == "🔬 Subject Comparative":
 # VIEW 3: JOURNALS, PUBLISHERS & CITED CONTENT CONSUMPTION
 # =============================================================================
 elif active_view == "📚 Journals & Publishers":
-    elif active_view == "📚 Journals & Publishers":
     st.subheader(f"📚 Publishing Output & Cited Content Demand ({target_short})")
     st.caption(
         "Shows both where researchers publish (outgoing authorship) AND which publishers/journals they cite most in their reference lists (incoming content consumption)—matched against your Catalog ISSNs and enriched with Scite Smart Citations."
