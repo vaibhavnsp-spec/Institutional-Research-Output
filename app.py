@@ -1392,7 +1392,7 @@ with st.sidebar:
 # MAIN DASHBOARD HEADER & NAVIGATION
 # -----------------------------------------------------------------------------
 st.markdown(
-    f'<div class="main-header">📊 {html.escape(iGroup)} Institutional & Corporate Research Intelligence Portal</div>',
+    f'<div class="main-header">📊 iGroup Institutional & Corporate Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
