@@ -1672,37 +1672,37 @@ for start_i in range(0, len(ranked_live), cols_per_row):
         is_focus = (org_n == target_short) and (len(ranked_live) > 1)
         card_class = "org-kpi-card focus-card" if is_focus else "org-kpi-card"
 
-        card_html = f"""
-        <div class="{card_class}">
-            <div class="org-kpi-header">
-                <span class="org-kpi-title">{html.escape(org_n)}</span>
-                <span class="org-kpi-rank">Rank #{idx+1} of {len(ranked_live)} • {html.escape(str(r['Category']))}</span>
-            </div>
-            <div class="org-kpi-grid">
-                <div>
-                    <div class="org-kpi-item-lbl">Output ({year_range[0]}–{year_range[1]})</div>
-                    <div class="org-kpi-item-val">{w_cnt:,}</div>
-                    <div class="org-kpi-item-sub">All-time: {all_w:,}</div>
-                </div>
-                <div>
-                    <div class="org-kpi-item-lbl">Cohort Share</div>
-                    <div class="org-kpi-item-val">{share_p}%</div>
-                    <div class="org-kpi-item-sub">of {total_group_works:,} total</div>
-                </div>
-                <div>
-                    <div class="org-kpi-item-lbl">Open Access</div>
-                    <div class="org-kpi-item-val">{oa_pct}%</div>
-                    <div class="org-kpi-item-sub">{oa_cnt:,} OA works</div>
-                </div>
-                <div>
-                    <div class="org-kpi-item-lbl">h-index / Impact</div>
-                    <div class="org-kpi-item-val">{h_idx}</div>
-                    <div class="org-kpi-item-sub">{cites_2yr} cites/paper</div>
-                </div>
-            </div>
-        </div>
-        """
-        row_cols[offset].markdown(card_html, unsafe_allow_html=True)
+        with row_cols[offset]:
+            with st.container(border=True):
+                badge = "⭐ " if is_focus else ""
+                st.markdown(
+                    f"**{badge}{org_n}** &nbsp;·&nbsp; Rank #{idx + 1} of {len(ranked_live)} &nbsp;·&nbsp; Academic"
+                )
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric(
+                    f"Output ({year_range[0]}–{year_range[1]})",
+                    f"{w_cnt:,}",
+                    f"All-time: {all_w:,}",
+                    delta_color="off",
+                )
+                m2.metric(
+                    "Cohort Share",
+                    f"{share_p:.1f}%",
+                    f"of {total_group_works:,} total",
+                    delta_color="off",
+                )
+                m3.metric(
+                    "Open Access",
+                    f"{oa_pct:.1f}%",
+                    f"{oa_cnt:,} OA works",
+                    delta_color="off",
+                )
+                m4.metric(
+                    "h-index / Impact",
+                    f"{h_idx}",
+                    f"{cites_2yr:.2f} cites/paper",
+                    delta_color="off",
+                )
 
 st.divider()
 
