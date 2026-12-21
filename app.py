@@ -32,35 +32,55 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    /* 7. Restore Organization KPI Cards (Horizontal Layout) */
-    .org-kpi-card {
-        background-color: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 16px 20px;
-        margin-bottom: 14px;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    /* 8. Convert horizontal Analytics View st.radio into clean pill buttons */
+    div[data-testid="stRadio"] > div[role="radiogroup"] {
         display: flex;
-        flex-direction: column;
-        gap: 10px;
+        flex-wrap: wrap;
+        gap: 8px;
+        background-color: #EFF4F9;
+        padding: 8px;
+        border-radius: 12px;
+        border: 1px solid #DDE6F0;
     }
-    .org-kpi-card.focus-card {
-        border: 1.5px solid #0F3D73;
+
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label {
+        background-color: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-radius: 8px;
+        padding: 8px 14px;
+        margin: 0 !important;
+        cursor: pointer;
+        transition: all 0.16s ease;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    /* Hide the circular radio dot */
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label > div:first-child {
+        display: none !important;
+    }
+
+    /* Label text styling */
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label p {
+        font-size: 0.88rem !important;
+        font-weight: 600 !important;
+        color: #334155 !important;
+        margin: 0 !important;
+    }
+
+    /* Hover state */
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label:hover {
+        border-color: #0F3D73;
         background-color: #F4F8FD;
-        box-shadow: 0 4px 12px rgba(15, 61, 115, 0.12);
     }
-    .org-kpi-card > div:last-child {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-        gap: 12px;
-        align-items: start;
+
+    /* Active / selected button state */
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) {
+        background-color: #0F3D73 !important;
+        border-color: #0F3D73 !important;
+        box-shadow: 0 2px 6px rgba(15, 61, 115, 0.22);
     }
-    .org-kpi-card > div:first-child {
-        font-weight: 700;
-        color: #0F294A;
-        font-size: 0.98rem;
-        border-bottom: 1px solid #E2E8F0;
-        padding-bottom: 8px;
+    div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) p {
+        color: #FFFFFF !important;
     }
     </style>
     """,
