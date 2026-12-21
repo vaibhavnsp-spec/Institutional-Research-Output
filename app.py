@@ -2132,7 +2132,7 @@ elif active_view == "📚 Journals & Publishers":
                     f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** publishing venues match your uploaded ISSNs."
                 )
 
-       disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
+            disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
             st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=370)
             st.download_button(
                 label=f"⬇️ Download Top Publishing Venues ({short_axis_map[target_short]}) CSV",
