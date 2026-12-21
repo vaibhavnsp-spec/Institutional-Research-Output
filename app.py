@@ -2132,8 +2132,7 @@ elif active_view == "📚 Journals & Publishers":
                     f"Catalog Match: **{match_cnt} of Top {len(df_target_venues)}** publishing venues match your uploaded ISSNs."
                 )
 
-            with st.spinner("Fetching Scite Smart Citations for journals..."):
-                disp_venues = _enrich_df_with_scite(df_target_venues.drop(columns=["Source_ID", "All_ISSNs"]))
+       disp_venues = df_target_venues.drop(columns=["Source_ID", "All_ISSNs"])
             st.dataframe(disp_venues, use_container_width=True, hide_index=True, height=370)
             st.download_button(
                 label=f"⬇️ Download Top Publishing Venues ({short_axis_map[target_short]}) CSV",
@@ -2266,7 +2265,7 @@ elif active_view == "🎓 Top Researchers":
         else f"Loading Top {author_limit} researchers for {author_inst_clean}..."
     )
 
-    with st.spinner(spinner_msg):
+ with st.spinner(spinner_msg):
         df_authors = fetch_top_authors(
             author_inst_id,
             inst_display_name=author_inst_clean,
