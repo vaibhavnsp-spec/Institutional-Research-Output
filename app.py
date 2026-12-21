@@ -1142,7 +1142,7 @@ def parse_uploaded_issns(uploaded_file) -> str:
         return ""
     raw_text = uploaded_file.getvalue().decode("utf-8", errors="ignore")
     found = re.findall(r"\b\d{4}-\d{3}[\dXx]\b", raw_text)
-    unique_issns = list(dict.fromkeys([x.upper() for x in found]))[:50]
+    unique_issns = list(dict.fromkeys([x.upper() for x in found]))[:100]
     return "|".join(unique_issns)
 
 
@@ -1360,7 +1360,7 @@ with st.sidebar:
     st.divider()
     with st.expander("📑 Optional: Scopus / WoS ISSN Filter"):
         st.caption(
-            "Upload a CSV or TXT containing ISSNs (e.g., from Scopus or Clarivate WoS Master Journal List) to restrict counts to those journals (first 50 ISSNs applied)."
+            "Upload a CSV or TXT containing ISSNs (e.g., from Scopus or Clarivate WoS Master Journal List) to restrict counts to those journals (first 100 ISSNs applied)."
         )
         issn_file = st.file_uploader("Upload ISSN List (.csv / .txt)", type=["csv", "txt"])
         issn_filter_str = parse_uploaded_issns(issn_file)
