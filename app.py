@@ -23,7 +23,7 @@ from self_citations import (
 # PAGE CONFIGURATION & STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Institutional & Corporate Research Intelligence | OpenAlex",
+    page_title="iGroup Research Intelligence Portal",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -1392,7 +1392,7 @@ with st.sidebar:
 # MAIN DASHBOARD HEADER & NAVIGATION
 # -----------------------------------------------------------------------------
 st.markdown(
-    f'<div class="main-header">📊 {html.escape(active_country_name)} Institutional & Corporate Research Intelligence Portal</div>',
+    f'<div class="main-header">📊 {html.escape(iGroup)} Institutional & Corporate Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
 st.markdown(
