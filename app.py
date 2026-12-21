@@ -14,6 +14,10 @@ from report_templates import (
     build_strategic_rd_report_html,
 )
 from news_tracker import render_news_tracker_view
+from self_citations import (
+    render_institution_self_citation_panel,
+    render_author_self_citation_panel,
+)
 
 # -----------------------------------------------------------------------------
 # PAGE CONFIGURATION & STYLING
@@ -1378,6 +1382,10 @@ with st.sidebar:
             type="password",
             key="user_api_key",
         )
+        if get_api_key():
+            st.success("✅ OpenAlex API Key is active (from Secrets or input above).")
+        else:
+            st.warning("⚠️ No API key detected — using fallback quota.")
 
 
 # -----------------------------------------------------------------------------
@@ -1826,6 +1834,15 @@ if active_view == "📈 Share & Trends":
             file_name=f"{active_cc}_institutional_benchmarking_summary.csv",
             mime="text/csv",
         )
+
+    render_institution_self_citation_panel(
+        inst_name=target_short,
+        inst_id=selected_ids[target_short],
+        year_range=year_range,
+        include_children=include_children,
+        issn_filter_str=issn_filter_str,
+        api_key_str=current_api_key,
+    )
 
 
 # =============================================================================
@@ -2386,6 +2403,14 @@ elif active_view == "🎓 Top Researchers":
                     )
             else:
                 st.info(f"No bibliography reference links indexed for {sel_aname}.")
+
+        if chosen_author_label != "Choose a researcher from the list above...":
+            sel_aid_sc, sel_aname_sc = author_choice_map[chosen_author_label]
+            render_author_self_citation_panel(
+                author_short_id=sel_aid_sc,
+                author_name=sel_aname_sc,
+                api_key_str=current_api_key,
+            )
     else:
         st.info("No authors found for this organization and subject combination.")
 
