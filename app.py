@@ -3,7 +3,6 @@ import re
 import html
 import time
 import math
-from scite_client import summarize_tallies, get_journal_tallies, format_smart_badge
 from urllib.parse import quote_plus
 from scite_client import summarize_tallies, get_journal_tallies, format_smart_badge
 from concurrent.futures import ThreadPoolExecutor, as_completed
