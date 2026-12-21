@@ -13,6 +13,7 @@ from report_templates import (
     build_executive_visit_report_html,
     build_strategic_rd_report_html,
 )
+from news_tracker import render_news_tracker_view
 
 # -----------------------------------------------------------------------------
 # PAGE CONFIGURATION & STYLING
@@ -1446,6 +1447,7 @@ else:
                 "🎓 Top Researchers",
                 "📄 Sales Visit Report",
                 "🚀 Strategic R&D Focus",
+                "📰 News Tracker",
             ],
             horizontal=True,
         )
@@ -2778,3 +2780,11 @@ elif active_view == "🚀 Strategic R&D Focus":
 
     st.markdown("#### 👁️ Live Strategic R&D Intelligence Preview")
     st.components.v1.html(rd_report_html, height=960, scrolling=True)
+    elif active_view == "📰 News Tracker":
+    render_news_tracker_view(
+        selected_names=selected_names,
+        target_short=target_short,
+        core_results=core_results,
+        active_country_name=active_country_name,
+        active_cc=active_cc,
+    )
