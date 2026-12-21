@@ -2780,7 +2780,7 @@ elif active_view == "🚀 Strategic R&D Focus":
 
     st.markdown("#### 👁️ Live Strategic R&D Intelligence Preview")
     st.components.v1.html(rd_report_html, height=960, scrolling=True)
-    elif active_view == "📰 News Tracker":
+elif active_view == "📰 News Tracker":
     render_news_tracker_view(
         selected_names=selected_names,
         target_short=target_short,
