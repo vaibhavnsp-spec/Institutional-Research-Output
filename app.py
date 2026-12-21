@@ -32,74 +32,95 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    /* 1. Cleaner page padding & background */
+    .block-container {
+        padding-top: 1.6rem !important;
+        padding-bottom: 2rem !important;
+        max-width: 1400px;
+    }
+
+    /* 2. Hide default Streamlit clutter (Deploy button & footer) */
+    #MainMenu {visibility: hidden;}
+    footer {visibility: hidden;}
+    .stDeployButton {display: none !important;}
+
+    /* 3. Executive Header Banner */
     .main-header {
-        font-size: 1.95rem;
+        background: linear-gradient(135deg, #0B2D56 0%, #154C8F 100%);
+        color: #FFFFFF !important;
+        padding: 1.25rem 1.75rem;
+        border-radius: 12px;
+        font-size: 1.55rem;
         font-weight: 700;
-        color: #1E3A8A;
-        margin-bottom: 0.15rem;
+        letter-spacing: -0.01em;
+        margin-bottom: 0.45rem;
+        box-shadow: 0 4px 12px rgba(11, 45, 86, 0.14);
+        border-left: 6px solid #38BDF8;
     }
-    .sub-header {
-        font-size: 1.0rem;
-        color: #475569;
-        margin-bottom: 1.0rem;
+
+    /* 4. Pill-Style Top Navigation Tabs */
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 8px;
+        background-color: #EFF4F9;
+        padding: 6px;
+        border-radius: 12px;
+        border: 1px solid #DDE6F0;
+        flex-wrap: wrap;
     }
-    div[data-testid="stMetric"] {
-        background-color: #F8FAFC;
+    .stTabs [data-baseweb="tab"] {
+        height: 40px;
+        padding: 0 18px;
+        background-color: transparent;
+        border-radius: 8px;
+        border: none;
+        color: #334155;
+        font-size: 0.90rem;
+        font-weight: 600;
+        transition: all 0.18s ease;
+    }
+    .stTabs [data-baseweb="tab"]:hover {
+        background-color: #FFFFFF;
+        color: #0F3D73;
+        box-shadow: 0 1px 4px rgba(15, 61, 115, 0.08);
+    }
+    .stTabs [aria-selected="true"] {
+        background-color: #0F3D73 !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 2px 6px rgba(15, 61, 115, 0.22);
+    }
+    /* Remove default red underline under active tab */
+    .stTabs [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+    .stTabs [data-baseweb="tab-border"] {
+        display: none !important;
+    }
+
+    /* 5. KPI Metric Cards */
+    [data-testid="stMetric"] {
+        background-color: #FFFFFF;
         border: 1px solid #E2E8F0;
-        padding: 12px 16px;
-        border-radius: 10px;
-    }
-    .org-kpi-card {
-        background: #F8FAFC;
-        border: 1px solid #E2E8F0;
-        border-top: 4px solid #1D4ED8;
         border-radius: 10px;
         padding: 14px 16px;
-        margin-bottom: 10px;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+        transition: box-shadow 0.18s ease;
     }
-    .org-kpi-card.focus-card {
-        background: #EFF6FF;
-        border-color: #BFDBFE;
-        border-top: 4px solid #1E3A8A;
+    [data-testid="stMetric"]:hover {
+        box-shadow: 0 4px 12px rgba(15, 61, 115, 0.09);
     }
-    .org-kpi-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 8px;
-    }
-    .org-kpi-title {
-        font-size: 0.95rem;
-        font-weight: 700;
-        color: #0F172A;
-    }
-    .org-kpi-rank {
-        font-size: 0.75rem;
-        font-weight: 700;
-        background: #DBEAFE;
-        color: #1E40AF;
-        padding: 2px 8px;
-        border-radius: 999px;
-    }
-    .org-kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 8px;
-    }
-    .org-kpi-item-lbl {
-        font-size: 0.70rem;
-        text-transform: uppercase;
-        color: #64748B;
+    [data-testid="stMetricLabel"] {
         font-weight: 600;
+        color: #64748B !important;
+        font-size: 0.85rem;
     }
-    .org-kpi-item-val {
-        font-size: 1.05rem;
-        font-weight: 800;
-        color: #0F172A;
+    [data-testid="stMetricValue"] {
+        font-weight: 700;
+        color: #0F294A !important;
     }
-    .org-kpi-item-sub {
-        font-size: 0.72rem;
-        color: #475569;
+
+    /* 6. Subtle Sidebar Polish */
+    [data-testid="stSidebar"] {
+        border-right: 1px solid #E2E8F0;
     }
     </style>
     """,
