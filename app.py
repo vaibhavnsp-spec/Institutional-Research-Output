@@ -1207,24 +1207,40 @@ EVENT_EXCLUDE_TERMS = [
 ]
 
 # Organizer / intent anchors tailored for iGroup (e-resources vendor)
+# Shorter, cleaner RSS search anchors per segment
 SEGMENT_ANCHORS = {
     "All iGroup Relevant": (
-        '"university" OR "institute" OR "IIT" OR "NIT" OR "IISc" OR "college" '
-        'OR "library" OR "librarian" OR "research" OR "R&D" OR "call for papers" '
-        'OR "IEEE" OR "ACS" OR "scholarly" OR "open access" OR "pharma" OR "biotech"'
+        '"university" OR "IIT" OR "library" OR "research" OR "R&D" OR "pharma" OR "biotech"'
     ),
     "Libraries & Information Science": (
-        '"library" OR "librarian" OR "information science" OR "open access" '
-        'OR "scholarly publishing" OR "e-resources" OR "bibliometrics" OR "journals" OR "research integrity"'
+        '"library" OR "librarian" OR "open access" OR "NACLIN" OR "CALIBER" OR "INFLIBNET" OR "IASLIC" OR "DELNET"'
     ),
     "Academic & Faculty Research": (
-        '"university" OR "IIT" OR "NIT" OR "IISc" OR "college" OR "faculty" '
-        'OR "call for papers" OR "abstract submission" OR "academic" OR "research scholars"'
+        '"university" OR "IIT" OR "NIT" OR "IISc" OR "college" OR "faculty" OR "call for papers"'
     ),
     "Corporate R&D & Industry": (
-        '"R&D" OR "pharma" OR "biotech" OR "clinical research" OR "innovation summit" '
-        'OR "technical symposium" OR "IEEE" OR "ACS" OR "materials" OR "engineering"'
+        '"R&D" OR "pharma" OR "biotech" OR "clinical" OR "industry" OR "corporate" OR "innovation"'
     ),
+}
+
+# Strict Python headline check so each Audience choice returns genuinely distinct events
+SEGMENT_TITLE_KEYWORDS = {
+    "Libraries & Information Science": [
+        "library", "librarian", "libraries", "information science", "open access",
+        "scholarly", "publishing", "e-resource", "bibliometric", "scientometric",
+        "research integrity", "citation", "journal", "naclin", "caliber", "iaslic",
+        "inflibnet", "delnet", "planner", "lislinks", "ila ",
+    ],
+    "Academic & Faculty Research": [
+        "university", "iit", "nit", "iisc", "iiit", "iiser", "college", "institute",
+        "faculty", "academic", "campus", "call for papers", "abstract", "scholar",
+        "department of", "school of",
+    ],
+    "Corporate R&D & Industry": [
+        "r&d", "pharma", "biotech", "clinical", "industry", "corporate", "enterprise",
+        "innovation", "startup", "life sciences", "chemical", "semiconductor",
+        "manufacturing", "ai summit", "tech summit",
+    ],
 }
 
 BOOST_TERMS = [
