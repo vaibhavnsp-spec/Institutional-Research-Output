@@ -1344,8 +1344,9 @@ def build_events_excel_bytes(
     event_type: str,
     topic_label: str,
     selected_year: str,
+    audience_segment: str = "All iGroup Relevant",
 ) -> bytes:
-    """Create an in-memory .xlsx file with clickable event links using openpyxl."""
+    """Create an in-memory .xlsx file with clickable event links and relevance score."""
     import io
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -1354,7 +1355,18 @@ def build_events_excel_bytes(
     ws = wb.active
     ws.title = "Webinars & Conferences"
 
-    headers = ["Event Title", "Source / Organizer", "Published Date", "Country", "Event Type", "Topic", "Target Year", "Event Link"]
+    headers = [
+        "Relevance Score",
+        "Event Title",
+        "Source / Organizer",
+        "Published Date",
+        "Audience Segment",
+        "Country",
+        "Event Type",
+        "Topic",
+        "Target Year",
+        "Event Link",
+    ]
     ws.append(headers)
 
     header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
@@ -1368,23 +1380,26 @@ def build_events_excel_bytes(
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
     for row_idx, ev in enumerate(rss_items, start=2):
-        ws.cell(row=row_idx, column=1, value=ev["title"])
-        ws.cell(row=row_idx, column=2, value=ev["source"])
-        ws.cell(row=row_idx, column=3, value=ev["pub_date"])
-        ws.cell(row=row_idx, column=4, value=country_name)
-        ws.cell(row=row_idx, column=5, value=event_type)
-        ws.cell(row=row_idx, column=6, value=topic_label)
-        ws.cell(row=row_idx, column=7, value=selected_year)
-        link_cell = ws.cell(row=row_idx, column=8, value=ev["link"])
+        score_cell = ws.cell(row=row_idx, column=1, value=ev.get("relevance_score", 0))
+        score_cell.alignment = Alignment(horizontal="center")
+        ws.cell(row=row_idx, column=2, value=ev["title"])
+        ws.cell(row=row_idx, column=3, value=ev["source"])
+        ws.cell(row=row_idx, column=4, value=ev["pub_date"])
+        ws.cell(row=row_idx, column=5, value=audience_segment)
+        ws.cell(row=row_idx, column=6, value=country_name)
+        ws.cell(row=row_idx, column=7, value=event_type)
+        ws.cell(row=row_idx, column=8, value=topic_label)
+        ws.cell(row=row_idx, column=9, value=selected_year)
+        link_cell = ws.cell(row=row_idx, column=10, value=ev["link"])
         link_cell.hyperlink = ev["link"]
         link_cell.font = link_font
 
-    widths = [55, 24, 28, 16, 18, 22, 14, 50]
+    widths = [16, 55, 24, 28, 28, 16, 18, 22, 14, 50]
     for col_idx, w in enumerate(widths, start=1):
         ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = w
 
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:H{max(len(rss_items) + 1, 1)}"
+    ws.auto_filter.ref = f"A1:J{max(len(rss_items) + 1, 1)}"
 
     buffer = io.BytesIO()
     wb.save(buffer)
