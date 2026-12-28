@@ -1263,9 +1263,16 @@ def fetch_upcoming_events_rss(
     from datetime import datetime
 
     type_q = (
-        '"webinar"' if event_type == "Webinars Only"
-        else '("conference" OR "symposium" OR "summit")' if event_type == "Conferences Only"
-        else '("webinar" OR "conference" OR "symposium")'
+        'intitle:webinar' if event_type == "Webinars Only"
+        else '(intitle:conference OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
+        if event_type == "Conferences Only"
+        else '(intitle:webinar OR intitle:conference OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
+    )
+    required_event_terms = (
+        ["webinar"] if event_type == "Webinars Only"
+        else ["conference", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers"]
+        if event_type == "Conferences Only"
+        else ["webinar", "conference", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers"]
     )
     yr_now = datetime.now().year
     year_q = (
