@@ -1950,27 +1950,27 @@ if active_view == "📅 Webinars & Conferences":
         )
 
     country_slug = active_country_name.lower().replace(" ", "-")
-        st.link_button(
-            "🌍 All Conference Alert",
-            f"https://www.allconferencealert.com/{country_slug}.html",
-            use_container_width=True,
-        )
+    st.link_button(
+        "🌍 All Conference Alert",
+        f"https://www.allconferencealert.com/{country_slug}.html",
+        use_container_width=True,
+    )
 
-        if active_country_name.lower() == "india":
-            st.caption("Official Indian Academic & Library Portals:")
-            p1, p2, p3, p4, p5, p6 = st.columns(6)
-            with p1:
-                st.link_button("🏛️ INFLIBNET", "https://www.inflibnet.ac.in/training/", use_container_width=True)
-            with p2:
-                st.link_button("📜 UGC Notices", "https://www.ugc.gov.in/Notices", use_container_width=True)
-            with p3:
-                st.link_button("📚 ILA", "https://ilaindia.co.in/", use_container_width=True)
-            with p4:
-                st.link_button("📖 IASLIC", "https://www.iaslic1955.org.in/Default.aspx?PageId=76", use_container_width=True)
-            with p5:
-                st.link_button("🌐 DELNET", "http://delnet.in/latest-programmes.html", use_container_width=True)
-            with p6:
-                st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
+    if active_country_name.lower() == "india":
+        st.caption("Official Indian Academic & Library Portals:")
+        p1, p2, p3, p4, p5, p6 = st.columns(6)
+        with p1:
+            st.link_button("🏛️ INFLIBNET", "https://www.inflibnet.ac.in/training/", use_container_width=True)
+        with p2:
+            st.link_button("📜 UGC Notices", "https://www.ugc.gov.in/Notices", use_container_width=True)
+        with p3:
+            st.link_button("📚 ILA", "https://ilaindia.co.in/", use_container_width=True)
+        with p4:
+            st.link_button("📖 IASLIC", "https://www.iaslic1955.org.in/Default.aspx?PageId=76", use_container_width=True)
+        with p5:
+            st.link_button("🌐 DELNET", "http://delnet.in/latest-programmes.html", use_container_width=True)
+        with p6:
+            st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
 
     st.divider()
     with st.spinner("Fetching iGroup-relevant webinar & conference announcements..."):
