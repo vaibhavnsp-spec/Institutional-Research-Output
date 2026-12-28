@@ -1911,7 +1911,7 @@ if home_mode == "📅 Webinars & Conferences":
             with p6:
                 st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
 
-    if home_mode == "🤖 AI Sales Copilot":
+if home_mode == "🤖 AI Sales Copilot":
         st.subheader("🤖 AI Sales & Product Copilot")
         c1, c2 = st.columns([3, 1])
         with c1:
