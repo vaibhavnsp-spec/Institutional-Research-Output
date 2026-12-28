@@ -1162,6 +1162,34 @@ if "active_country_code" not in st.session_state:
     st.session_state["active_country_code"] = "IN"
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_private_deemed_names(csv_path: str = "private_deemed_universities.csv", xlsx_path: str = "private_deemed_universities.xlsx") -> list[str]:
+    """Load Private / Deemed university names from the repo file (CSV or Excel)."""
+    df_pd = pd.DataFrame()
+    if os.path.exists(csv_path):
+        df_pd = pd.read_csv(csv_path)
+    elif os.path.exists(xlsx_path):
+        df_pd = pd.read_excel(xlsx_path)
+    if df_pd.empty:
+        return []
+    name_col = next((c for c in df_pd.columns if any(k in str(c).lower() for k in ("name", "university", "institute"))), df_pd.columns[0])
+    names = (
+        df_pd[name_col]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .tolist()
+    )
+    return [n for n in names if n]
+
+
+def _normalize_org_name(text: str) -> str:
+    t = str(text).lower()
+    for noise in ("(deemed to be university)", "deemed to be university", "deemed university", "pvt. ltd.", "private", "university", "institute", ",", ".", "-", "(", ")"):
+        t = t.replace(noise, " ")
+    return " ".join(t.split())
+
+
 def toggle_institute_checkbox(inst_id: str):
     is_now_checked = st.session_state.get(f"chk_{inst_id}", False)
     current_list = list(st.session_state["checked_inst_ids"])
