@@ -1752,82 +1752,77 @@ else:
 # STANDALONE VIEW: TOP 50 CORPORATES BY SECTOR (WORKS WITH OR WITHOUT SELECTION)
 # =============================================================================
 if active_view == "📅 Webinars & Conferences":
-    from urllib.parse import quote_plus
-    st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
-    st.caption("Standalone view based on your selected country. Combines live Google News RSS announcements, academic conference directories, and compliant LinkedIn deep links.")
-
     from datetime import datetime
+    st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
     curr_yr = datetime.now().year
     year_options = ["All Upcoming", str(curr_yr), str(curr_yr + 1), str(curr_yr + 2)]
+    keyword_options = [
+        "ALL",
+        "Chemistry",
+        "Life Sciences",
+        "Biotechnology",
+        "Pharma",
+        "Medicine",
+        "AI",
+        "Computer Science",
+        "Engineering",
+        "Library Science",
+        "Open Access",
+        "Scholarly Publishing",
+        "Materials Science",
+        "Physics",
+        "Environmental Science",
+    ]
 
-    c1, c2, c3, c4 = st.columns([1.1, 1.0, 1.3, 1.3])
+    c1, c2, c3, c4 = st.columns([1.0, 0.9, 1.8, 1.1])
     with c1:
-        ev_type = st.selectbox(
-            "Event Type",
-            ["All Events", "Conferences Only", "Webinars Only"],
-            index=0,
-        )
+        ev_type = st.selectbox("Event Type", ["All Events", "Conferences Only", "Webinars Only"], index=0, key="tab_ev_type")
     with c2:
-        selected_year = st.selectbox(
-            "Year",
-            year_options,
-            index=2,  # defaults to next year (2027)
-        )
+        selected_year = st.selectbox("Year", year_options, index=2, key="tab_ev_year")
     with c3:
-        topic_preset = st.selectbox(
-            "Topic / Domain",
-            [
-                "All Academic & R&D",
-                "Chemistry",
-                "Life Sciences",
-                "AI & Computer Science",
-                "Library Science",
-                "Engineering",
-                "Custom Keyword",
-            ],
-            index=0,
+        selected_keywords = st.multiselect(
+            "Keywords (Multi-select)",
+            options=keyword_options,
+            default=["ALL"],
+            key="tab_ev_keywords",
+            help="Keep ALL selected for every topic, or pick one or more subject keywords.",
         )
     with c4:
         custom_kw = st.text_input(
             "Custom Keyword (optional)",
-            value="" if topic_preset != "Custom Keyword" else "scholarly publishing",
-            disabled=(topic_preset != "Custom Keyword"),
-            placeholder="e.g., ACS, open access, pharma",
+            value="",
+            placeholder="e.g., ACS, IEEE",
+            key="tab_ev_kw",
         )
 
-    effective_kw = (
-        custom_kw.strip()
-        if topic_preset == "Custom Keyword"
-        else ("" if topic_preset == "All Academic & R&D" else topic_preset)
-    )
     country_slug = active_country_name.lower().replace(" ", "-")
-    li_query = quote_plus(f"{ev_type.replace(' Events', '').replace(' Only', '')} {active_country_name} {effective_kw}".strip())
-
-    # 1. Quick-Launch Directories & Compliant LinkedIn Deep Links
-    st.markdown("#### 🔗 Direct Directories & LinkedIn Event Links")
-    b1, b2, b3, b4 = st.columns(4)
-    with b1:
-        st.link_button("🌍 All Conference Alert", f"https://www.allconferencealert.com/{country_slug}.html", use_container_width=True)
-    with b2:
-        st.link_button("🎓 Conference Alerts (IN)", f"https://www.conferencealerts.in/search-event?country={quote_plus(active_country_name)}&keyword={quote_plus(effective_kw)}", use_container_width=True)
-    with b3:
-        st.link_button("💼 LinkedIn Events", f"https://www.linkedin.com/search/results/events/?keywords={li_query}", use_container_width=True)
-    with b4:
-        st.link_button("📝 LinkedIn Posts (Latest)", f"https://www.linkedin.com/search/results/content/?keywords={li_query}&sortBy=%22date_posted%22", use_container_width=True)
+    st.link_button(
+        "🌍 All Conference Alert",
+        f"https://www.allconferencealert.com/{country_slug}.html",
+        use_container_width=True,
+    )
 
     st.divider()
-
-    # 2. Live Google News RSS Feed
-    st.markdown(f"#### 📰 Live Announcements & Calls for Papers ({active_country_name})")
     with st.spinner("Fetching latest webinar & conference announcements..."):
-        rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw, selected_year)
+        rss_items = fetch_upcoming_events_rss(
+            active_country_name,
+            ev_type,
+            tuple(selected_keywords) if selected_keywords else ("ALL",),
+            custom_kw,
+            selected_year,
+        )
 
     if rss_items:
+        active_label = (
+            "ALL"
+            if (not selected_keywords or "ALL" in selected_keywords) and not custom_kw.strip()
+            else ", ".join([k for k in selected_keywords if k != "ALL"] + ([custom_kw.strip()] if custom_kw.strip() else []))
+        )
         excel_bytes = build_events_excel_bytes(
             rss_items,
             active_country_name,
             ev_type,
-            effective_kw or "All Academic & R&D",
+            active_label,
             selected_year,
         )
         st.download_button(
@@ -1836,14 +1831,14 @@ if active_view == "📅 Webinars & Conferences":
             file_name=f"webinars_conferences_{country_slug}_{selected_year.replace(' ', '_').lower()}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
+            key="tab_ev_download",
         )
         for ev in rss_items:
             with st.container(border=True):
                 st.markdown(f"**[{ev['title']}]({ev['link']})**")
                 st.caption(f"Source: {ev['source']} • {ev['pub_date']}")
     else:
-        st.info("No recent RSS announcements matched those filters right now. Try switching **Topic / Domain** to *All Academic & R&D* or use the direct directory and LinkedIn links above.")
-
+        st.info("No recent RSS announcements matched those filters right now. Try selecting **ALL** in Keywords or using the **All Conference Alert** button above.")
     st.stop()
 
 if active_view == "🏢 Top 50 Corporates":
