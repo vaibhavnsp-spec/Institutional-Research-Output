@@ -1954,7 +1954,7 @@ if home_mode == "🤖 AI Sales Copilot":
             )
         st.stop()
 
-active_view = "🏢 Top 50 Corporates"
+    active_view = "🏢 Top 50 Corporates"
 else:
     selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
     id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
