@@ -1575,26 +1575,34 @@ if not checked_ids:
     )
     if home_mode == "📅 Webinars & Conferences":
         from urllib.parse import quote_plus
+        from datetime import datetime
         st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
-        c1, c2, c3 = st.columns([1.2, 1.4, 1.4])
+        curr_yr = datetime.now().year
+        year_options = ["All Upcoming", str(curr_yr), str(curr_yr + 1), str(curr_yr + 2)]
+
+        c1, c2, c3, c4 = st.columns([1.1, 1.0, 1.3, 1.3])
         with c1:
             ev_type = st.selectbox("Event Type", ["All Events", "Conferences Only", "Webinars Only"], index=0, key="home_ev_type")
         with c2:
+            selected_year = st.selectbox("Year", year_options, index=2, key="home_ev_year")
+        with c3:
             topic_preset = st.selectbox(
                 "Topic / Domain",
                 ["All Academic & R&D", "Chemistry", "Life Sciences", "AI & Computer Science", "Library Science", "Engineering", "Custom Keyword"],
                 index=0, key="home_ev_topic",
             )
-        with c3:
+        with c4:
             custom_kw = st.text_input(
                 "Custom Keyword (optional)",
                 value="" if topic_preset != "Custom Keyword" else "scholarly publishing",
                 disabled=(topic_preset != "Custom Keyword"),
                 key="home_ev_kw",
             )
+
         effective_kw = custom_kw.strip() if topic_preset == "Custom Keyword" else ("" if topic_preset == "All Academic & R&D" else topic_preset)
         country_slug = active_country_name.lower().replace(" ", "-")
         li_query = quote_plus(f"{ev_type.replace(' Events', '').replace(' Only', '')} {active_country_name} {effective_kw}".strip())
+
         b1, b2, b3, b4 = st.columns(4)
         with b1:
             st.link_button("🌍 All Conference Alert", f"https://www.allconferencealert.com/{country_slug}.html", use_container_width=True)
@@ -1604,10 +1612,27 @@ if not checked_ids:
             st.link_button("💼 LinkedIn Events", f"https://www.linkedin.com/search/results/events/?keywords={li_query}", use_container_width=True)
         with b4:
             st.link_button("📝 LinkedIn Posts (Latest)", f"https://www.linkedin.com/search/results/content/?keywords={li_query}&sortBy=%22date_posted%22", use_container_width=True)
+
         st.divider()
         with st.spinner("Fetching latest webinar & conference announcements..."):
-            rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw)
+            rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw, selected_year)
+
         if rss_items:
+            excel_bytes = build_events_excel_bytes(
+                rss_items,
+                active_country_name,
+                ev_type,
+                effective_kw or "All Academic & R&D",
+                selected_year,
+            )
+            st.download_button(
+                label=f"📥 Download Excel ({len(rss_items)} Events with Links)",
+                data=excel_bytes,
+                file_name=f"webinars_conferences_{country_slug}_{selected_year.replace(' ', '_').lower()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="home_ev_download",
+            )
             for ev in rss_items:
                 with st.container(border=True):
                     st.markdown(f"**[{ev['title']}]({ev['link']})**")
