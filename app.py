@@ -1500,8 +1500,56 @@ checked_ids = st.session_state["checked_inst_ids"]
 
 if not checked_ids:
     st.info(
-        f"👈 Tick 1 to 10 organizations in **Select {active_country_name} Orgs (Max 10)** on the left—or browse the **Top 50 {active_country_name} Corporates by Industry Sector** directly below to add companies to your comparison."
+        f"👉 Tick 1 to 10 organizations in **Select {active_country_name} Orgs (Max 10)** on the left—or switch directly to **Upcoming Webinars & Conferences** below."
     )
+    home_mode = st.radio(
+        "Quick View",
+        [f"🏢 Top 50 {active_country_name} Corporates", "📅 Webinars & Conferences"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if home_mode == "📅 Webinars & Conferences":
+        from urllib.parse import quote_plus
+        st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
+        c1, c2, c3 = st.columns([1.2, 1.4, 1.4])
+        with c1:
+            ev_type = st.selectbox("Event Type", ["All Events", "Conferences Only", "Webinars Only"], index=0, key="home_ev_type")
+        with c2:
+            topic_preset = st.selectbox(
+                "Topic / Domain",
+                ["All Academic & R&D", "Chemistry", "Life Sciences", "AI & Computer Science", "Library Science", "Engineering", "Custom Keyword"],
+                index=0, key="home_ev_topic",
+            )
+        with c3:
+            custom_kw = st.text_input(
+                "Custom Keyword (optional)",
+                value="" if topic_preset != "Custom Keyword" else "scholarly publishing",
+                disabled=(topic_preset != "Custom Keyword"),
+                key="home_ev_kw",
+            )
+        effective_kw = custom_kw.strip() if topic_preset == "Custom Keyword" else ("" if topic_preset == "All Academic & R&D" else topic_preset)
+        country_slug = active_country_name.lower().replace(" ", "-")
+        li_query = quote_plus(f"{ev_type.replace(' Events', '').replace(' Only', '')} {active_country_name} {effective_kw}".strip())
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            st.link_button("🌍 All Conference Alert", f"https://www.allconferencealert.com/{country_slug}.html", use_container_width=True)
+        with b2:
+            st.link_button("🎓 Conference Alerts (IN)", f"https://www.conferencealerts.in/search-event?country={quote_plus(active_country_name)}&keyword={quote_plus(effective_kw)}", use_container_width=True)
+        with b3:
+            st.link_button("💼 LinkedIn Events", f"https://www.linkedin.com/search/results/events/?keywords={li_query}", use_container_width=True)
+        with b4:
+            st.link_button("📝 LinkedIn Posts (Latest)", f"https://www.linkedin.com/search/results/content/?keywords={li_query}&sortBy=%22date_posted%22", use_container_width=True)
+        st.divider()
+        with st.spinner("Fetching latest webinar & conference announcements..."):
+            rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw)
+        if rss_items:
+            for ev in rss_items:
+                with st.container(border=True):
+                    st.markdown(f"**[{ev['title']}]({ev['link']})**")
+                    st.caption(f"Source: {ev['source']} • {ev['pub_date']}")
+        else:
+            st.info("No recent RSS announcements matched those filters right now. Try switching **Topic / Domain** to *All Academic & R&D* or use the direct links above.")
+        st.stop()
     active_view = "🏢 Top 50 Corporates"
 else:
     selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
