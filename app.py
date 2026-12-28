@@ -1198,15 +1198,27 @@ def _normalize_org_name(text: str) -> str:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_upcoming_events_rss(country_name: str, event_type: str = "All Events", topic_kw: str = "") -> list[dict]:
+def fetch_upcoming_events_rss(
+    country_name: str,
+    event_type: str = "All Events",
+    topic_kw: str = "",
+    selected_year: str = "All Upcoming",
+) -> list[dict]:
     """Fetch upcoming webinars/conferences from Google News RSS (free, no API key)."""
     from urllib.parse import quote_plus
+    from datetime import datetime
     type_q = (
         '"webinar"' if event_type == "Webinars Only"
         else '"conference" OR "symposium" OR "summit"' if event_type == "Conferences Only"
         else '"webinar" OR "conference" OR "symposium"'
     )
-    parts = [f'({type_q})', f'"{country_name}"', "upcoming OR registration OR 2027"]
+    yr_now = datetime.now().year
+    year_q = (
+        f'"{selected_year}"'
+        if selected_year and selected_year != "All Upcoming"
+        else f"upcoming OR registration OR {yr_now} OR {yr_now + 1}"
+    )
+    parts = [f'({type_q})', f'"{country_name}"', f'({year_q})']
     if topic_kw.strip():
         parts.append(f'"{topic_kw.strip()}"')
     query = " ".join(parts)
@@ -1217,7 +1229,7 @@ def fetch_upcoming_events_rss(country_name: str, event_type: str = "All Events",
         if resp.status_code != 200:
             return []
         root = ET.fromstring(resp.content)
-        for item in root.findall(".//item")[:20]:
+        for item in root.findall(".//item")[:50]:
             title = (item.findtext("title") or "").strip()
             link = (item.findtext("link") or "").strip()
             pub_date = (item.findtext("pubDate") or "").strip()
@@ -1228,6 +1240,59 @@ def fetch_upcoming_events_rss(country_name: str, event_type: str = "All Events",
     except Exception:
         return []
     return items
+
+
+def build_events_excel_bytes(
+    rss_items: list[dict],
+    country_name: str,
+    event_type: str,
+    topic_label: str,
+    selected_year: str,
+) -> bytes:
+    """Create an in-memory .xlsx file with clickable event links using openpyxl."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Webinars & Conferences"
+
+    headers = ["Event Title", "Source / Organizer", "Published Date", "Country", "Event Type", "Topic", "Target Year", "Event Link"]
+    ws.append(headers)
+
+    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
+    link_font = Font(color="0563C1", underline="single")
+
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for row_idx, ev in enumerate(rss_items, start=2):
+        ws.cell(row=row_idx, column=1, value=ev["title"])
+        ws.cell(row=row_idx, column=2, value=ev["source"])
+        ws.cell(row=row_idx, column=3, value=ev["pub_date"])
+        ws.cell(row=row_idx, column=4, value=country_name)
+        ws.cell(row=row_idx, column=5, value=event_type)
+        ws.cell(row=row_idx, column=6, value=topic_label)
+        ws.cell(row=row_idx, column=7, value=selected_year)
+        link_cell = ws.cell(row=row_idx, column=8, value=ev["link"])
+        link_cell.hyperlink = ev["link"]
+        link_cell.font = link_font
+
+    widths = [55, 24, 28, 16, 18, 22, 14, 50]
+    for col_idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = w
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:H{max(len(rss_items) + 1, 1)}"
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
 
 
 def toggle_institute_checkbox(inst_id: str):
