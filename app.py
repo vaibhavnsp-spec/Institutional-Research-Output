@@ -1710,24 +1710,7 @@ st.markdown(
     f'<div class="main-header">📊 iGroup Institutional & Corporate Research Intelligence Portal</div>',
     unsafe_allow_html=True,
 )
-st.markdown(
-    f'<div class="sub-header">High-speed benchmarking across {html.escape(active_country_name)} universities, corporate R&D labs, and national institutes (A–Z)</div>',
-    unsafe_allow_html=True,
-)
-
-checked_ids = st.session_state["checked_inst_ids"]
-
-if not checked_ids:
-    st.info(
-        f"👉 Tick 1 to 10 organizations in **Select {active_country_name} Orgs (Max 10)** on the left—or switch directly to **Upcoming Webinars & Conferences** below."
-    )
-    home_mode = st.radio(
-        "Quick View",
-        [f"🏢 Top 50 {active_country_name} Corporates", "📅 Webinars & Conferences", "🤖 AI Sales Copilot"],
-        horizontal=True,
-        label_visibility="collapsed",
-    )
-    # ==================== AI SALES COPILOT HELPERS ====================
+# ==================== AI SALES COPILOT HELPERS ====================
 import json
 
 PRODUCT_KNOWLEDGE_BASE = {
@@ -1827,6 +1810,25 @@ def run_ai_sales_copilot(user_query: str, model_name: str = "gemini-3.5-flash-li
         "5. 5 Smart Discovery Questions, 6. Likely Objections & Responses, 7. Recommended Next Step."
     )
     return client.models.generate_content(model=model_name, contents=brief_prompt).text, intent, snapshot
+
+# ==================== HOMEPAGE ROUTING ====================
+st.markdown(
+    f'<div class="sub-header">High-speed benchmarking across {html.escape(active_country_name)} universities, corporate R&D labs, and national institutes (A–Z)</div>',
+    unsafe_allow_html=True,
+)
+
+checked_ids = st.session_state["checked_inst_ids"]
+
+if not checked_ids:
+    st.info(
+        f"👉 Tick 1 to 10 organizations in **Select {active_country_name} Orgs (Max 10)** on the left—or switch directly to **Upcoming Webinars & Conferences** below."
+    )
+    home_mode = st.radio(
+        "Quick View",
+        [f"🏢 Top 50 {active_country_name} Corporates", "📅 Webinars & Conferences", "🤖 AI Sales Copilot"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
 
     if home_mode == "📅 Webinars & Conferences":
         from datetime import datetime
