@@ -256,6 +256,12 @@ def fetch_all_active_institutions_by_country(country_code: str = "IN", api_key_s
         raw_type = (item.get("type") or "other").strip().lower()
         type_label = TYPE_DISPLAY_LABELS.get(raw_type, raw_type.title())
 
+        subject_counts = {}
+        for t in (item.get("topics") or []):
+            f_name = ((t.get("field") or {}).get("display_name") or "").strip()
+            if f_name:
+                subject_counts[f_name] = subject_counts.get(f_name, 0) + int(t.get("count") or 0)
+
         corp_sector = (
             classify_corporate_sector(item.get("topics") or [])
             if raw_type == "company"
@@ -272,6 +278,7 @@ def fetch_all_active_institutions_by_country(country_code: str = "IN", api_key_s
                 "type_raw": raw_type,
                 "type_label": type_label,
                 "corp_sector": corp_sector,
+                "subject_counts": subject_counts,
                 "label": f"{base_label} [{type_label}{sector_suffix}]",
                 "works_count": works_cnt,
                 "cited_by_count": cited_cnt,
