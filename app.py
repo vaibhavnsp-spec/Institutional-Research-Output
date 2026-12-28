@@ -1260,7 +1260,7 @@ with st.sidebar:
             norm_targets = {_normalize_org_name(n) for n in pd_names if _normalize_org_name(n)}
             df_edu = df_all_insts[df_all_insts["type_raw"] == "education"].copy()
             df_category_filtered = df_edu[
-                df_edu["name"].apply(lambda x: _normalize_org_name(x) in norm_targets or any(t in _normalize_org_name(x) for t in norm_targets if len(t) >= 5))
+                df_edu["name"].apply(lambda x: _normalize_org_name(x) in norm_targets)
             ].copy()
             st.caption(f"🎯 Matched **{len(df_category_filtered):,}** Private/Deemed universities in {active_country_name} from your GitHub list ({len(pd_names):,} listed).")
         else:
