@@ -1951,7 +1951,6 @@ def run_ai_sales_copilot(user_query: str, model_name: str = "gemini-3.5-flash-li
                 use_container_width=True,
             )
         st.stop()
-
     active_view = "🏢 Top 50 Corporates"
 else:
     selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
