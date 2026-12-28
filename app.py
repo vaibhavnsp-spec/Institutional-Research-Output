@@ -1855,6 +1855,12 @@ if active_view == "📅 Webinars & Conferences":
     st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
     curr_yr = datetime.now().year
     year_options = ["All Upcoming", str(curr_yr), str(curr_yr + 1), str(curr_yr + 2)]
+    segment_options = [
+        "All iGroup Relevant",
+        "Libraries & Information Science",
+        "Academic & Faculty Research",
+        "Corporate R&D & Industry",
+    ]
     keyword_options = [
         "ALL",
         "Chemistry",
@@ -1873,12 +1879,22 @@ if active_view == "📅 Webinars & Conferences":
         "Environmental Science",
     ]
 
-    c1, c2, c3, c4 = st.columns([1.0, 0.9, 1.8, 1.1])
+    c1, c2, c3 = st.columns([1.1, 0.9, 1.5])
     with c1:
         ev_type = st.selectbox("Event Type", ["All Events", "Conferences Only", "Webinars Only"], index=0, key="tab_ev_type")
     with c2:
         selected_year = st.selectbox("Year", year_options, index=2, key="tab_ev_year")
     with c3:
+        audience_segment = st.selectbox(
+            "Audience / Segment",
+            segment_options,
+            index=0,
+            key="tab_ev_segment",
+            help="Filters out political/general news and targets academic, library, or corporate R&D events.",
+        )
+
+    k1, k2 = st.columns([2.2, 1.2])
+    with k1:
         selected_keywords = st.multiselect(
             "Keywords (Multi-select)",
             options=keyword_options,
@@ -1886,7 +1902,7 @@ if active_view == "📅 Webinars & Conferences":
             key="tab_ev_keywords",
             help="Keep ALL selected for every topic, or pick one or more subject keywords.",
         )
-    with c4:
+    with k2:
         custom_kw = st.text_input(
             "Custom Keyword (optional)",
             value="",
@@ -1902,13 +1918,14 @@ if active_view == "📅 Webinars & Conferences":
     )
 
     st.divider()
-    with st.spinner("Fetching latest webinar & conference announcements..."):
+    with st.spinner("Fetching iGroup-relevant webinar & conference announcements..."):
         rss_items = fetch_upcoming_events_rss(
             active_country_name,
             ev_type,
             tuple(selected_keywords) if selected_keywords else ("ALL",),
             custom_kw,
             selected_year,
+            audience_segment,
         )
 
     if rss_items:
@@ -1923,9 +1940,10 @@ if active_view == "📅 Webinars & Conferences":
             ev_type,
             active_label,
             selected_year,
+            audience_segment,
         )
         st.download_button(
-            label=f"📥 Download Excel ({len(rss_items)} Events with Links)",
+            label=f"📥 Download Excel ({len(rss_items)} Relevant Events with Links)",
             data=excel_bytes,
             file_name=f"webinars_conferences_{country_slug}_{selected_year.replace(' ', '_').lower()}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1935,9 +1953,9 @@ if active_view == "📅 Webinars & Conferences":
         for ev in rss_items:
             with st.container(border=True):
                 st.markdown(f"**[{ev['title']}]({ev['link']})**")
-                st.caption(f"Source: {ev['source']} • {ev['pub_date']}")
+                st.caption(f"Relevance Score: {ev.get('relevance_score', 0)} • Source: {ev['source']} • {ev['pub_date']}")
     else:
-        st.info("No recent RSS announcements matched those filters right now. Try selecting **ALL** in Keywords or using the **All Conference Alert** button above.")
+        st.info("No recent announcements matched those strict iGroup filters right now. Try switching **Audience / Segment** to *All iGroup Relevant*, selecting **ALL** in Keywords, or using the **All Conference Alert** button above.")
     st.stop()
 
 if active_view == "🏢 Top 50 Corporates":
