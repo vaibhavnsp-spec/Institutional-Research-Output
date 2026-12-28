@@ -1297,6 +1297,8 @@ def fetch_upcoming_events_rss(
             for m in months
         ]
         slices.append(f'{type_q} "{country_name}" {year_q} {anchor_q} {neg_q}')
+        if audience_segment in ("All iGroup Relevant", "Libraries & Information Science") and country_name.lower() == "india":
+            slices.append(f'(NACLIN OR CALIBER OR IASLIC OR INFLIBNET OR DELNET OR site:lislinks.com) {year_q} {neg_q}')
     else:
         slices = [
             f'{type_q} "{country_name}" {year_q} {anchor_q} "{kw}" {neg_q}'
