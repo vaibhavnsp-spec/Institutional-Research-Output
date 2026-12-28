@@ -1368,9 +1368,10 @@ with st.sidebar:
         else:
             view_df = df_category_filtered
 
+        sort_col_key = "sort_works" if (not view_df.empty and "sort_works" in view_df.columns) else "works_count"
         if not view_df.empty and "id" in view_df.columns:
             unchecked_df = view_df[~view_df["id"].isin(checked_set)].sort_values(
-                by="works_count", ascending=False
+                by=sort_col_key, ascending=False
             )
         else:
             unchecked_df = pd.DataFrame()
