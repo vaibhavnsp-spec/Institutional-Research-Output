@@ -1913,7 +1913,7 @@ if home_mode == "📅 Webinars & Conferences":
                 
 
 
-    if home_mode == "🤖 AI Sales Copilot":
+if home_mode == "🤖 AI Sales Copilot":
         st.subheader("🤖 AI Sales & Product Copilot")
         c1, c2 = st.columns([3, 1])
         with c1:
