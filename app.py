@@ -1960,6 +1960,11 @@ else:
 
     ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
     selected_names = []
+    selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
+    id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
+
+    ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
+    selected_names = []
     selected_ids = {}
     short_axis_map = {}
     type_map = {}
