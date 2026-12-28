@@ -1197,6 +1197,58 @@ def _normalize_org_name(text: str) -> str:
     return " ".join(t.split())
 
 
+# Noise words to automatically exclude (political, press briefings, non-academic noise)
+EVENT_EXCLUDE_TERMS = [
+    "minister", "pm ", "modi", "cm ", "chief minister", "parliament", "cabinet",
+    "election", "bjp", "congress", "press conference", "media briefing", "diplomatic",
+    "bilateral", "rally", "protest", "strike", "police", "crime", "arrest", "court",
+    "wedding", "cricket", "football", "ipl", "film", "movie", "bollywood", "actor",
+    "earnings call", "investor call", "quarterly results", "shareholder meeting",
+]
+
+# Organizer / intent anchors tailored for iGroup (e-resources vendor)
+SEGMENT_ANCHORS = {
+    "All iGroup Relevant": (
+        '"university" OR "institute" OR "IIT" OR "NIT" OR "IISc" OR "college" '
+        'OR "library" OR "librarian" OR "research" OR "R&D" OR "call for papers" '
+        'OR "IEEE" OR "ACS" OR "scholarly" OR "open access" OR "pharma" OR "biotech"'
+    ),
+    "Libraries & Information Science": (
+        '"library" OR "librarian" OR "information science" OR "open access" '
+        'OR "scholarly publishing" OR "e-resources" OR "bibliometrics" OR "journals" OR "research integrity"'
+    ),
+    "Academic & Faculty Research": (
+        '"university" OR "IIT" OR "NIT" OR "IISc" OR "college" OR "faculty" '
+        'OR "call for papers" OR "abstract submission" OR "academic" OR "research scholars"'
+    ),
+    "Corporate R&D & Industry": (
+        '"R&D" OR "pharma" OR "biotech" OR "clinical research" OR "innovation summit" '
+        'OR "technical symposium" OR "IEEE" OR "ACS" OR "materials" OR "engineering"'
+    ),
+}
+
+BOOST_TERMS = [
+    "call for papers", "abstract submission", "registration", "librarian", "library",
+    "university", "iit", "nit", "iisc", "open access", "scholarly", "research integrity",
+    "bibliometrics", "journals", "e-resources", "scite", "ieee", "acs", "symposium",
+    "r&d", "pharma", "biotech", "faculty", "academic",
+]
+
+
+def _score_event_relevance(title: str, source: str, active_kws: list[str]) -> int:
+    text = f"{title} {source}".lower()
+    score = 0
+    for term in BOOST_TERMS:
+        if term in text:
+            score += 2
+    for kw in active_kws:
+        if kw.lower() in text:
+            score += 3
+    if any(w in text for w in ["international conference", "national conference", "annual conference", "webinar"]):
+        score += 1
+    return score
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_upcoming_events_rss(
     country_name: str,
@@ -1204,8 +1256,9 @@ def fetch_upcoming_events_rss(
     selected_keywords: tuple[str, ...] = ("ALL",),
     custom_kw: str = "",
     selected_year: str = "All Upcoming",
+    audience_segment: str = "All iGroup Relevant",
 ) -> list[dict]:
-    """Fetch upcoming webinars/conferences from Google News RSS across multi-month slices."""
+    """Fetch iGroup-relevant upcoming webinars/conferences from Google News RSS with scoring."""
     from urllib.parse import quote_plus
     from datetime import datetime
 
@@ -1220,32 +1273,32 @@ def fetch_upcoming_events_rss(
         if selected_year and selected_year != "All Upcoming"
         else f"(upcoming OR registration OR {yr_now} OR {yr_now + 1})"
     )
+    anchor_q = f"({SEGMENT_ANCHORS.get(audience_segment, SEGMENT_ANCHORS['All iGroup Relevant'])})"
+    neg_q = "-minister -parliament -election -rally -\"press conference\""
 
-    # Combine multi-select keywords (ignoring "ALL") + optional custom keyword
     active_kws = [k.strip() for k in selected_keywords if k.strip() and k.strip().upper() != "ALL"]
     if custom_kw.strip():
         active_kws.append(custom_kw.strip())
 
-    # Build query slices (month-by-month when broad, keyword-by-keyword when filtered)
     months = [
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December",
     ]
     if not active_kws:
         slices = [
-            (m, f'{type_q} "{country_name}" {year_q} "{m}"')
+            f'{type_q} "{country_name}" {year_q} {anchor_q} "{m}" {neg_q}'
             for m in months
         ]
-        slices.append(("General", f'{type_q} "{country_name}" {year_q}'))
+        slices.append(f'{type_q} "{country_name}" {year_q} {anchor_q} {neg_q}')
     else:
         slices = [
-            (kw, f'{type_q} "{country_name}" {year_q} "{kw}"')
+            f'{type_q} "{country_name}" {year_q} {anchor_q} "{kw}" {neg_q}'
             for kw in active_kws
         ]
 
     seen_links = set()
     items = []
-    for _, raw_q in slices:
+    for raw_q in slices:
         url = f"https://news.google.com/rss/search?q={quote_plus(raw_q)}&hl=en-IN&gl=IN&ceid=IN:en"
         try:
             resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
@@ -1260,17 +1313,30 @@ def fetch_upcoming_events_rss(
                 source = source_el.text.strip() if source_el is not None and source_el.text else "News Source"
                 if not title or not link or link in seen_links:
                     continue
-                # Ensure at least one selected keyword appears in the title when filtering
-                if active_kws:
-                    t_low = title.lower()
-                    if not any(kw.lower() in t_low for kw in active_kws):
-                        continue
+
+                t_low = title.lower()
+                # Strict noise filter
+                if any(bad in t_low for bad in EVENT_EXCLUDE_TERMS):
+                    continue
+                # Ensure selected keyword match when filtering
+                if active_kws and not any(kw.lower() in t_low for kw in active_kws):
+                    continue
+
+                score = _score_event_relevance(title, source, active_kws)
                 seen_links.add(link)
-                items.append({"title": title, "link": link, "source": source, "pub_date": pub_date})
+                items.append({
+                    "title": title,
+                    "link": link,
+                    "source": source,
+                    "pub_date": pub_date,
+                    "relevance_score": score,
+                })
         except Exception:
             continue
-    return items
 
+    # Sort highest relevance score first
+    items.sort(key=lambda x: x.get("relevance_score", 0), reverse=True)
+    return items
 
 def build_events_excel_bytes(
     rss_items: list[dict],
