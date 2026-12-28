@@ -133,6 +133,7 @@ COUNTRY_OPTIONS = {
 CATEGORY_OPTIONS = {
     "All Organizations (Academic + Corporate + Labs)": None,
     "🎓 Academic / Education Only": ["education"],
+    "🏫 Private / Deemed Universities": "PRIVATE_DEEMED",
     "🏢 Corporate / Industry R&D Only": ["company"],
     "🏛️ Government & National Labs": ["government", "facility"],
     "🏥 Healthcare & Hospitals": ["healthcare"],
