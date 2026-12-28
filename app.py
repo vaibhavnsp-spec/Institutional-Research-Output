@@ -1561,6 +1561,77 @@ else:
 # =============================================================================
 # STANDALONE VIEW: TOP 50 CORPORATES BY SECTOR (WORKS WITH OR WITHOUT SELECTION)
 # =============================================================================
+if active_view == "📅 Webinars & Conferences":
+    from urllib.parse import quote_plus
+    st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
+    st.caption("Standalone view based on your selected country. Combines live Google News RSS announcements, academic conference directories, and compliant LinkedIn deep links.")
+
+    c1, c2, c3 = st.columns([1.2, 1.4, 1.4])
+    with c1:
+        ev_type = st.selectbox(
+            "Event Type",
+            ["All Events", "Conferences Only", "Webinars Only"],
+            index=0,
+        )
+    with c2:
+        topic_preset = st.selectbox(
+            "Topic / Domain",
+            [
+                "All Academic & R&D",
+                "Chemistry",
+                "Life Sciences",
+                "AI & Computer Science",
+                "Library Science",
+                "Engineering",
+                "Custom Keyword",
+            ],
+            index=0,
+        )
+    with c3:
+        custom_kw = st.text_input(
+            "Custom Keyword (optional)",
+            value="" if topic_preset != "Custom Keyword" else "scholarly publishing",
+            disabled=(topic_preset != "Custom Keyword"),
+            placeholder="e.g., ACS, open access, pharma",
+        )
+
+    effective_kw = (
+        custom_kw.strip()
+        if topic_preset == "Custom Keyword"
+        else ("" if topic_preset == "All Academic & R&D" else topic_preset)
+    )
+    country_slug = active_country_name.lower().replace(" ", "-")
+    li_query = quote_plus(f"{ev_type.replace(' Events', '').replace(' Only', '')} {active_country_name} {effective_kw}".strip())
+
+    # 1. Quick-Launch Directories & Compliant LinkedIn Deep Links
+    st.markdown("#### 🔗 Direct Directories & LinkedIn Event Links")
+    b1, b2, b3, b4 = st.columns(4)
+    with b1:
+        st.link_button("🌍 All Conference Alert", f"https://www.allconferencealert.com/{country_slug}.html", use_container_width=True)
+    with b2:
+        st.link_button("🎓 Conference Alerts (IN)", f"https://www.conferencealerts.in/search-event?country={quote_plus(active_country_name)}&keyword={quote_plus(effective_kw)}", use_container_width=True)
+    with b3:
+        st.link_button("💼 LinkedIn Events", f"https://www.linkedin.com/search/results/events/?keywords={li_query}", use_container_width=True)
+    with b4:
+        st.link_button("📝 LinkedIn Posts (Latest)", f"https://www.linkedin.com/search/results/content/?keywords={li_query}&sortBy=%22date_posted%22", use_container_width=True)
+
+    st.divider()
+
+    # 2. Live Google News RSS Feed
+    st.markdown(f"#### 📰 Live Announcements & Calls for Papers ({active_country_name})")
+    with st.spinner("Fetching latest webinar & conference announcements..."):
+        rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw)
+
+    if rss_items:
+        for ev in rss_items:
+            with st.container(border=True):
+                st.markdown(f"**[{ev['title']}]({ev['link']})**")
+                st.caption(f"Source: {ev['source']} • {ev['pub_date']}")
+    else:
+        st.info("No recent RSS announcements matched those filters right now. Try switching **Topic / Domain** to *All Academic & R&D* or use the direct directory and LinkedIn links above.")
+
+    st.stop()
+
 if active_view == "🏢 Top 50 Corporates":
     st.subheader(f"🏢 Top 50 {active_country_name} Corporate R&D Organizations by Industry Sector")
     st.caption(
