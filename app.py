@@ -1197,6 +1197,39 @@ def _normalize_org_name(text: str) -> str:
     return " ".join(t.split())
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_upcoming_events_rss(country_name: str, event_type: str = "All Events", topic_kw: str = "") -> list[dict]:
+    """Fetch upcoming webinars/conferences from Google News RSS (free, no API key)."""
+    from urllib.parse import quote_plus
+    type_q = (
+        '"webinar"' if event_type == "Webinars Only"
+        else '"conference" OR "symposium" OR "summit"' if event_type == "Conferences Only"
+        else '"webinar" OR "conference" OR "symposium"'
+    )
+    parts = [f'({type_q})', f'"{country_name}"', "upcoming OR registration OR 2027"]
+    if topic_kw.strip():
+        parts.append(f'"{topic_kw.strip()}"')
+    query = " ".join(parts)
+    url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+    items = []
+    try:
+        resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.content)
+        for item in root.findall(".//item")[:20]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            pub_date = (item.findtext("pubDate") or "").strip()
+            source_el = item.find("source")
+            source = source_el.text.strip() if source_el is not None and source_el.text else "News Source"
+            if title and link:
+                items.append({"title": title, "link": link, "source": source, "pub_date": pub_date})
+    except Exception:
+        return []
+    return items
+
+
 def toggle_institute_checkbox(inst_id: str):
     is_now_checked = st.session_state.get(f"chk_{inst_id}", False)
     current_list = list(st.session_state["checked_inst_ids"])
