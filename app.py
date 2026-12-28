@@ -1911,6 +1911,47 @@ if home_mode == "📅 Webinars & Conferences":
             with p6:
                 st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
 
+    if home_mode == "🤖 AI Sales Copilot":
+        st.subheader("🤖 AI Sales & Product Copilot")
+        c1, c2 = st.columns([3, 1])
+        with c1:
+            copilot_query = st.text_area(
+                "Ask in plain English:",
+                placeholder="I am visiting IIT Delhi, meeting the HOD of Chemistry, pitching ACS In Focus eBooks...",
+                height=95,
+            )
+        with c2:
+            copilot_model = st.selectbox("AI Model", ["gemini-3.5-flash-lite", "gemini-3.8-flash"], index=0)
+            run_copilot = st.button("✨ Generate Brief", type="primary", use_container_width=True)
+
+        if run_copilot and copilot_query.strip():
+            with st.spinner("Pulling live OpenAlex data and generating brief..."):
+                try:
+                    brief_md, intent, snapshot = run_ai_sales_copilot(copilot_query.strip(), copilot_model)
+                    st.session_state["last_copilot_brief"] = brief_md
+                    st.session_state["last_copilot_intent"] = intent
+                    st.session_state["last_copilot_snapshot"] = snapshot
+                except Exception as e:
+                    st.error(f"Copilot error: {e}")
+
+        if st.session_state.get("last_copilot_brief"):
+            snap = st.session_state.get("last_copilot_snapshot", {})
+            if snap.get("found"):
+                st.success(
+                    f"Matched **{snap.get('name')}** · "
+                    f"**{snap.get('works_count', 0):,}** works · "
+                    f"**{snap.get('cited_by_count', 0):,}** citations"
+                )
+            st.markdown(st.session_state["last_copilot_brief"])
+            st.download_button(
+                "📥 Download Brief (.md)",
+                data=st.session_state["last_copilot_brief"].encode("utf-8"),
+                file_name=f"iGroup_Sales_Brief_{(st.session_state.get('last_copilot_intent', {}).get('institution') or 'Account').replace(' ', '_')}.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+    
+
         st.divider()
         with st.spinner("Fetching iGroup-relevant webinar & conference announcements..."):
             rss_items = fetch_upcoming_events_rss(
