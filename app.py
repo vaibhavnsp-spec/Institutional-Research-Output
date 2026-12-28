@@ -1743,9 +1743,23 @@ if active_view == "📅 Webinars & Conferences":
     # 2. Live Google News RSS Feed
     st.markdown(f"#### 📰 Live Announcements & Calls for Papers ({active_country_name})")
     with st.spinner("Fetching latest webinar & conference announcements..."):
-        rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw)
+        rss_items = fetch_upcoming_events_rss(active_country_name, ev_type, effective_kw, selected_year)
 
     if rss_items:
+        excel_bytes = build_events_excel_bytes(
+            rss_items,
+            active_country_name,
+            ev_type,
+            effective_kw or "All Academic & R&D",
+            selected_year,
+        )
+        st.download_button(
+            label=f"📥 Download Excel ({len(rss_items)} Events with Links)",
+            data=excel_bytes,
+            file_name=f"webinars_conferences_{country_slug}_{selected_year.replace(' ', '_').lower()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
         for ev in rss_items:
             with st.container(border=True):
                 st.markdown(f"**[{ev['title']}]({ev['link']})**")
