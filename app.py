@@ -1201,44 +1201,74 @@ def _normalize_org_name(text: str) -> str:
 def fetch_upcoming_events_rss(
     country_name: str,
     event_type: str = "All Events",
-    topic_kw: str = "",
+    selected_keywords: tuple[str, ...] = ("ALL",),
+    custom_kw: str = "",
     selected_year: str = "All Upcoming",
 ) -> list[dict]:
-    """Fetch upcoming webinars/conferences from Google News RSS (free, no API key)."""
+    """Fetch upcoming webinars/conferences from Google News RSS across multi-month slices."""
     from urllib.parse import quote_plus
     from datetime import datetime
+
     type_q = (
         '"webinar"' if event_type == "Webinars Only"
-        else '"conference" OR "symposium" OR "summit"' if event_type == "Conferences Only"
-        else '"webinar" OR "conference" OR "symposium"'
+        else '("conference" OR "symposium" OR "summit")' if event_type == "Conferences Only"
+        else '("webinar" OR "conference" OR "symposium")'
     )
     yr_now = datetime.now().year
     year_q = (
         f'"{selected_year}"'
         if selected_year and selected_year != "All Upcoming"
-        else f"upcoming OR registration OR {yr_now} OR {yr_now + 1}"
+        else f"(upcoming OR registration OR {yr_now} OR {yr_now + 1})"
     )
-    parts = [f'({type_q})', f'"{country_name}"', f'({year_q})']
-    if topic_kw.strip():
-        parts.append(f'"{topic_kw.strip()}"')
-    query = " ".join(parts)
-    url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+
+    # Combine multi-select keywords (ignoring "ALL") + optional custom keyword
+    active_kws = [k.strip() for k in selected_keywords if k.strip() and k.strip().upper() != "ALL"]
+    if custom_kw.strip():
+        active_kws.append(custom_kw.strip())
+
+    # Build query slices (month-by-month when broad, keyword-by-keyword when filtered)
+    months = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ]
+    if not active_kws:
+        slices = [
+            (m, f'{type_q} "{country_name}" {year_q} "{m}"')
+            for m in months
+        ]
+        slices.append(("General", f'{type_q} "{country_name}" {year_q}'))
+    else:
+        slices = [
+            (kw, f'{type_q} "{country_name}" {year_q} "{kw}"')
+            for kw in active_kws
+        ]
+
+    seen_links = set()
     items = []
-    try:
-        resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        if resp.status_code != 200:
-            return []
-        root = ET.fromstring(resp.content)
-        for item in root.findall(".//item")[:50]:
-            title = (item.findtext("title") or "").strip()
-            link = (item.findtext("link") or "").strip()
-            pub_date = (item.findtext("pubDate") or "").strip()
-            source_el = item.find("source")
-            source = source_el.text.strip() if source_el is not None and source_el.text else "News Source"
-            if title and link:
+    for _, raw_q in slices:
+        url = f"https://news.google.com/rss/search?q={quote_plus(raw_q)}&hl=en-IN&gl=IN&ceid=IN:en"
+        try:
+            resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            if resp.status_code != 200:
+                continue
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item"):
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                pub_date = (item.findtext("pubDate") or "").strip()
+                source_el = item.find("source")
+                source = source_el.text.strip() if source_el is not None and source_el.text else "News Source"
+                if not title or not link or link in seen_links:
+                    continue
+                # Ensure at least one selected keyword appears in the title when filtering
+                if active_kws:
+                    t_low = title.lower()
+                    if not any(kw.lower() in t_low for kw in active_kws):
+                        continue
+                seen_links.add(link)
                 items.append({"title": title, "link": link, "source": source, "pub_date": pub_date})
-    except Exception:
-        return []
+        except Exception:
+            continue
     return items
 
 
