@@ -1254,7 +1254,19 @@ with st.sidebar:
             index=0,
         )
 
-    if allowed_types and not df_all_insts.empty:
+    if allowed_types == "PRIVATE_DEEMED" and not df_all_insts.empty:
+        pd_names = load_private_deemed_names()
+        if pd_names:
+            norm_targets = {_normalize_org_name(n) for n in pd_names if _normalize_org_name(n)}
+            df_edu = df_all_insts[df_all_insts["type_raw"] == "education"].copy()
+            df_category_filtered = df_edu[
+                df_edu["name"].apply(lambda x: _normalize_org_name(x) in norm_targets or any(t in _normalize_org_name(x) for t in norm_targets if len(t) >= 5))
+            ].copy()
+            st.caption(f"🎯 Matched **{len(df_category_filtered):,}** Private/Deemed universities in {active_country_name} from your GitHub list ({len(pd_names):,} listed).")
+        else:
+            df_category_filtered = pd.DataFrame(columns=df_all_insts.columns)
+            st.warning("Upload `private_deemed_universities.csv` or `.xlsx` to your GitHub repo to enable this filter.")
+    elif allowed_types and not df_all_insts.empty:
         df_category_filtered = df_all_insts[df_all_insts["type_raw"].isin(allowed_types)].copy()
     else:
         df_category_filtered = df_all_insts.copy()
