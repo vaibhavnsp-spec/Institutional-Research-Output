@@ -1552,6 +1552,7 @@ else:
                 "📄 Sales Visit Report",
                 "🚀 Strategic R&D Focus",
                 "📰 News Tracker",
+                "📅 Webinars & Conferences",
             ],
             horizontal=True,
         )
