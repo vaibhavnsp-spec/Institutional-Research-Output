@@ -1389,8 +1389,9 @@ with st.sidebar:
                 st.caption("No matching organizations found.")
             else:
                 for row in render_df.itertuples(index=False):
+                    disp_cnt = getattr(row, "sort_works", row.works_count)
                     st.checkbox(
-                        f"{row.label} ({row.works_count:,})",
+                        f"{row.label} ({disp_cnt:,})",
                         value=False,
                         key=f"chk_{row.id}",
                         on_change=toggle_institute_checkbox,
