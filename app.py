@@ -1357,6 +1357,10 @@ def fetch_upcoming_events_rss(
                 # Strict noise filter
                 if any(bad in t_low for bad in EVENT_EXCLUDE_TERMS):
                     continue
+                # Strict Audience / Segment headline filter
+                seg_kws = SEGMENT_TITLE_KEYWORDS.get(audience_segment)
+                if seg_kws and not any(sk in t_low for sk in seg_kws):
+                    continue
                 # Ensure selected keyword match when filtering
                 if active_kws and not any(kw.lower() in t_low for kw in active_kws):
                     continue
