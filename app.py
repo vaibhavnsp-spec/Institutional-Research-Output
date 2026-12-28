@@ -1287,13 +1287,16 @@ with st.sidebar:
                     )
             st.divider()
 
-        if quick_filter.strip():
+        if quick_filter.strip() and not df_category_filtered.empty and "label" in df_category_filtered.columns:
             mask = df_category_filtered["label"].str.contains(quick_filter.strip(), case=False, na=False)
             view_df = df_category_filtered[mask]
         else:
             view_df = df_category_filtered
 
-        unchecked_df = view_df[~view_df["id"].isin(checked_set)]
+        if not view_df.empty and "id" in view_df.columns:
+            unchecked_df = view_df[~view_df["id"].isin(checked_set)]
+        else:
+            unchecked_df = pd.DataFrame()
 
         max_render = 250
         render_df = unchecked_df.head(max_render)
