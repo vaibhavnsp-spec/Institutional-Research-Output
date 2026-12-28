@@ -1828,7 +1828,7 @@ def run_ai_sales_copilot(user_query: str, model_name: str = "gemini-3.5-flash-li
     )
     return client.models.generate_content(model=model_name, contents=brief_prompt).text, intent, snapshot
 
-if home_mode == "📅 Webinars & Conferences":
+    if home_mode == "📅 Webinars & Conferences":
         from datetime import datetime
         st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
         curr_yr = datetime.now().year
