@@ -1953,7 +1953,6 @@ if home_mode == "🤖 AI Sales Copilot":
                 use_container_width=True,
             )
         st.stop()
-
     active_view = "🏢 Top 50 Corporates"
 else:
     selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
