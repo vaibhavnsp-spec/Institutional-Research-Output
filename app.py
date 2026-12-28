@@ -1264,15 +1264,15 @@ def fetch_upcoming_events_rss(
 
     type_q = (
         'intitle:webinar' if event_type == "Webinars Only"
-        else '(intitle:conference OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
+        else '(intitle:conference OR intitle:convention OR intitle:seminar OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
         if event_type == "Conferences Only"
-        else '(intitle:webinar OR intitle:conference OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
+        else '(intitle:webinar OR intitle:conference OR intitle:convention OR intitle:seminar OR intitle:symposium OR intitle:summit OR intitle:conclave OR intitle:colloquium OR intitle:workshop)'
     )
     required_event_terms = (
         ["webinar"] if event_type == "Webinars Only"
-        else ["conference", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers"]
+        else ["conference", "convention", "seminar", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers", "naclin", "caliber", "iaslic"]
         if event_type == "Conferences Only"
-        else ["webinar", "conference", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers"]
+        else ["webinar", "conference", "convention", "seminar", "symposium", "summit", "conclave", "colloquium", "workshop", "call for papers", "naclin", "caliber", "iaslic"]
     )
     yr_now = datetime.now().year
     year_q = (
