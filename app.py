@@ -1679,7 +1679,11 @@ if active_view == "📅 Webinars & Conferences":
     st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
     st.caption("Standalone view based on your selected country. Combines live Google News RSS announcements, academic conference directories, and compliant LinkedIn deep links.")
 
-    c1, c2, c3 = st.columns([1.2, 1.4, 1.4])
+    from datetime import datetime
+    curr_yr = datetime.now().year
+    year_options = ["All Upcoming", str(curr_yr), str(curr_yr + 1), str(curr_yr + 2)]
+
+    c1, c2, c3, c4 = st.columns([1.1, 1.0, 1.3, 1.3])
     with c1:
         ev_type = st.selectbox(
             "Event Type",
@@ -1687,6 +1691,12 @@ if active_view == "📅 Webinars & Conferences":
             index=0,
         )
     with c2:
+        selected_year = st.selectbox(
+            "Year",
+            year_options,
+            index=2,  # defaults to next year (2027)
+        )
+    with c3:
         topic_preset = st.selectbox(
             "Topic / Domain",
             [
@@ -1700,7 +1710,7 @@ if active_view == "📅 Webinars & Conferences":
             ],
             index=0,
         )
-    with c3:
+    with c4:
         custom_kw = st.text_input(
             "Custom Keyword (optional)",
             value="" if topic_preset != "Custom Keyword" else "scholarly publishing",
