@@ -1322,6 +1322,9 @@ def fetch_upcoming_events_rss(
                     continue
 
                 t_low = title.lower()
+                # Mandatory event-word check in the headline
+                if not any(ev_word in t_low for ev_word in required_event_terms):
+                    continue
                 # Strict noise filter
                 if any(bad in t_low for bad in EVENT_EXCLUDE_TERMS):
                     continue
