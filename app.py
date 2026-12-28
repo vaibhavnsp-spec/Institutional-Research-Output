@@ -1727,7 +1727,108 @@ if not checked_ids:
         horizontal=True,
         label_visibility="collapsed",
     )
-    if home_mode == "📅 Webinars & Conferences":
+    # ==================== AI SALES COPILOT HELPERS ====================
+import json
+
+PRODUCT_KNOWLEDGE_BASE = {
+    "ACS In Focus": (
+        "Short, digital-first primers (3–6 hour read) on rapidly emerging chemistry & allied topics. "
+        "Available in downloadable EPUB and PDF formats, with interactive pop-up glossaries and curated 'Read These Next' links. "
+        "Ideal for onboarding new PhD/PG scholars, supporting interdisciplinary faculty, and curriculum-aligned quick reference."
+    ),
+    "ACS Journals": (
+        "High-impact peer-reviewed journals in chemistry, chemical engineering, materials, and nanoscience. "
+        "Strong Read & Publish (R&P) alignment opportunities for high-output Indian institutions publishing with ACS."
+    ),
+    "Scite.ai": (
+        "AI-powered smart citation platform showing whether papers are supported, mentioned, or contrasted by later work. "
+        "Strong fit for research integrity, literature review quality, grant evaluation, and PhD scholar training."
+    ),
+    "MyLOFT": (
+        "Remote access and mobile library discovery platform enabling faculty and students to access subscribed e-resources off-campus, "
+        "with usage analytics for librarians."
+    ),
+}
+
+def _fetch_openalex_brief_snapshot(institution_name: str, subject_focus: str = "") -> dict:
+    headers = {"User-Agent": "iGroup-Sales-Copilot/1.0"}
+    api_key = st.secrets.get("OPENALEX_API_KEY", "")
+    params = {"search": institution_name, "per-page": 1}
+    if api_key:
+        params["api_key"] = api_key
+    try:
+        r = requests.get("https://api.openalex.org/institutions", params=params, headers=headers, timeout=15)
+        r.raise_for_status()
+        results = r.json().get("results", [])
+        if not results:
+            return {"found": False, "query": institution_name}
+        inst = results[0]
+        inst_id = inst.get("id", "").split("/")[-1]
+        snapshot = {
+            "found": True,
+            "name": inst.get("display_name", institution_name),
+            "openalex_id": inst_id,
+            "works_count": inst.get("works_count", 0),
+            "cited_by_count": inst.get("cited_by_count", 0),
+            "top_topics": [t.get("display_name") for t in (inst.get("topics") or [])[:8]],
+            "top_authors": [],
+        }
+        w_params = {"filter": f"authorships.institutions.id:{inst_id}", "sort": "cited_by_count:desc", "per-page": 10}
+        if subject_focus:
+            w_params["search"] = subject_focus
+        if api_key:
+            w_params["api_key"] = api_key
+        wr = requests.get("https://api.openalex.org/works", params=w_params, headers=headers, timeout=15)
+        if wr.ok:
+            seen_authors = []
+            for w in wr.json().get("results", []):
+                for auth in w.get("authorships", []):
+                    a_name = (auth.get("author") or {}).get("display_name")
+                    inst_ids = [i.get("id", "").split("/")[-1] for i in (auth.get("institutions") or [])]
+                    if a_name and inst_id in inst_ids and a_name not in seen_authors:
+                        seen_authors.append(a_name)
+                    if len(seen_authors) >= 6:
+                        break
+                if len(seen_authors) >= 6:
+                    break
+            snapshot["top_authors"] = seen_authors
+        return snapshot
+    except Exception as e:
+        return {"found": False, "query": institution_name, "error": str(e)}
+
+def run_ai_sales_copilot(user_query: str, model_name: str = "gemini-3.5-flash-lite") -> tuple[str, dict, dict]:
+    from google import genai
+    from google.genai import types
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY not found in Streamlit secrets.")
+    client = genai.Client(api_key=api_key)
+    intent_resp = client.models.generate_content(
+        model=model_name,
+        contents=(
+            "Extract valid JSON with keys: 'institution', 'department_or_subject', 'persona', 'product', 'goal'. "
+            f"Use empty string if not mentioned.\nQuery: {user_query}"
+        ),
+        config=types.GenerateContentConfig(response_mime_type="application/json"),
+    )
+    try:
+        intent = json.loads(intent_resp.text)
+    except Exception:
+        intent = {"institution": "", "department_or_subject": "", "persona": "", "product": "", "goal": user_query}
+    snapshot = _fetch_openalex_brief_snapshot(intent.get("institution", "").strip(), intent.get("department_or_subject", "").strip()) if intent.get("institution") else {"found": False}
+    product_hint = intent.get("product", "")
+    matched = "\n".join(f"- **{k}:** {v}" for k, v in PRODUCT_KNOWLEDGE_BASE.items() if k.lower() in product_hint.lower() or product_hint.lower() in k.lower())
+    brief_prompt = (
+        f"You are an iGroup India B2B academic/corporate e-resource sales strategist.\n"
+        f"Query: {user_query}\nIntent: {json.dumps(intent)}\nOpenAlex Data: {json.dumps(snapshot)}\n"
+        f"Product Notes: {matched or 'Use standard best practices; do not invent pricing.'}\n\n"
+        "Write a crisp Markdown Sales Visit Brief with: 1. Account Snapshot (exact OpenAlex numbers only), "
+        "2. Why This Matters to the Persona, 3. Data-Backed Talking Points, 4. Opening Pitch Script, "
+        "5. 5 Smart Discovery Questions, 6. Likely Objections & Responses, 7. Recommended Next Step."
+    )
+    return client.models.generate_content(model=model_name, contents=brief_prompt).text, intent, snapshot
+
+if home_mode == "📅 Webinars & Conferences":
         from datetime import datetime
         st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
         curr_yr = datetime.now().year
