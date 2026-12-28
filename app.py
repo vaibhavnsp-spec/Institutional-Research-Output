@@ -1910,10 +1910,9 @@ if home_mode == "📅 Webinars & Conferences":
                 st.link_button("🌐 DELNET", "http://delnet.in/latest-programmes.html", use_container_width=True)
             with p6:
                 st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
-                
+        st.stop()
 
-
-if home_mode == "🤖 AI Sales Copilot":
+    if home_mode == "🤖 AI Sales Copilot":
         st.subheader("🤖 AI Sales & Product Copilot")
         c1, c2 = st.columns([3, 1])
         with c1:
@@ -1952,14 +1951,10 @@ if home_mode == "🤖 AI Sales Copilot":
                 mime="text/markdown",
                 use_container_width=True,
             )
-st.stop()
+        st.stop()
+
     active_view = "🏢 Top 50 Corporates"
 else:
-    selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
-    id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
-
-    ordered_ids = [iid for iid in checked_ids if iid in id_to_meta]
-    selected_names = []
     selected_rows = df_all_insts[df_all_insts["id"].isin(checked_ids)].copy()
     id_to_meta = selected_rows.set_index("id").to_dict(orient="index")
 
