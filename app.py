@@ -1289,6 +1289,32 @@ with st.sidebar:
                 | (df_category_filtered["corp_sector"] == selected_corp_sector)
             ].copy()
 
+    # Optional Single Subject Filter (Descending by that subject's output)
+    available_subjects = sorted(
+        {
+            subj
+            for sc in (df_category_filtered["subject_counts"] if not df_category_filtered.empty and "subject_counts" in df_category_filtered.columns else [])
+            if isinstance(sc, dict)
+            for subj in sc.keys()
+        }
+    )
+    selected_subject = st.selectbox(
+        "🔬 Optional: Subject Filter",
+        options=["All Subjects"] + available_subjects,
+        index=0,
+        help="Filter and rank organizations in descending order by their research output in the selected subject.",
+    )
+    if selected_subject != "All Subjects" and not df_category_filtered.empty and "subject_counts" in df_category_filtered.columns:
+        df_category_filtered = df_category_filtered.copy()
+        df_category_filtered["sort_works"] = df_category_filtered["subject_counts"].apply(
+            lambda d: d.get(selected_subject, 0) if isinstance(d, dict) else 0
+        )
+        df_category_filtered = df_category_filtered[df_category_filtered["sort_works"] > 0]
+        df_category_filtered = df_category_filtered.sort_values(by="sort_works", ascending=False)
+    elif not df_category_filtered.empty:
+        df_category_filtered = df_category_filtered.copy()
+        df_category_filtered["sort_works"] = df_category_filtered["works_count"]
+
     total_in_category = len(df_category_filtered)
     total_all = len(df_all_insts)
     selected_count = len(st.session_state["checked_inst_ids"])
