@@ -1363,10 +1363,41 @@ def fetch_upcoming_events_rss(
                 if seg_kws and not any(sk in t_low for sk in seg_kws):
                     continue
                 # Ensure selected keyword match when filtering
-                if active_kws and not any(kw.lower() in t_low for kw in active_kws):
-                    continue
+             if active_kws and not any(kw.lower() in t_low for kw in active_kws):
+                 continue
 
-                score = _score_event_relevance(title, source, active_kws)
+             # 1. Drop stale articles older than 365 days (removes 2013 / old archives)
+             from email.utils import parsedate_to_datetime
+             if pub_date:
+                 try:
+                     pub_dt = parsedate_to_datetime(pub_date).replace(tzinfo=None)
+                     if (datetime.now() - pub_dt).days > 365:
+                         continue
+                 except Exception:
+                     pass
+
+             # 2. Strict Year Match: if a specific year (e.g., 2027) is selected, require it in the title
+             if selected_year and selected_year != "All Upcoming":
+                 if selected_year not in t_low:
+                     continue
+
+             # 3. Strict Country Match: require country name (or known Indian portals) in title/source
+             s_low = source.lower()
+             c_low = country_name.lower()
+             if c_low == "india":
+                 india_markers = [
+                     "india", "indian", "delhi", "mumbai", "bengaluru", "bangalore",
+                     "chennai", "hyderabad", "kolkata", "pune", "ahmedabad", "jaipur",
+                     "lucknow", "chandigarh", "noida", "gurgaon", "gurugram", "iit",
+                     "iim", "nit", "iisc", "inflibnet", "ugc", "ila", "iaslic",
+                     "delnet", "lislinks", "naclin", "caliber", "biotecknika", "biotecnika",
+                 ]
+                 if not any(m in t_low or m in s_low for m in india_markers):
+                     continue
+             elif c_low not in t_low and c_low not in s_low:
+                 continue
+
+             score = _score_event_relevance(title, source, active_kws)
                 seen_links.add(link)
                 items.append({
                     "title": title,
