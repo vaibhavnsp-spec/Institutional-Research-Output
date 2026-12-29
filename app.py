@@ -1376,9 +1376,15 @@ def fetch_upcoming_events_rss(
                  except Exception:
                      pass
 
-             # 2. Strict Year Match: if a specific year (e.g., 2027) is selected, require it in the title
+             # 2. Strict Year Match (blocks past years like 2016-2025 in "All Upcoming")
+                import re
+                years_in_title = [int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", t_low)]
                 if selected_year and selected_year != "All Upcoming":
                     if selected_year not in t_low:
+                        continue
+                else:
+                    # Drop any title mentioning a past year unless it also mentions current/future year
+                    if years_in_title and max(years_in_title) < yr_now:
                         continue
 
                 # 3. Strict Country Match: require country name (or known Indian portals) in title/source
