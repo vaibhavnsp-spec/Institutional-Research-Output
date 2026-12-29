@@ -2015,7 +2015,7 @@ if not checked_ids:
             with p5:
                 st.link_button("🌐 DELNET", "http://delnet.in/latest-programmes.html", use_container_width=True)
             with p6:
-            st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
+                st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
 
         st.divider()
         with st.spinner("Fetching iGroup-relevant webinar & conference announcements..."):
