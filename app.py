@@ -1377,27 +1377,27 @@ def fetch_upcoming_events_rss(
                      pass
 
              # 2. Strict Year Match: if a specific year (e.g., 2027) is selected, require it in the title
-             if selected_year and selected_year != "All Upcoming":
-                 if selected_year not in t_low:
-                     continue
+                if selected_year and selected_year != "All Upcoming":
+                    if selected_year not in t_low:
+                        continue
 
-             # 3. Strict Country Match: require country name (or known Indian portals) in title/source
-             s_low = source.lower()
-             c_low = country_name.lower()
-             if c_low == "india":
-                 india_markers = [
-                     "india", "indian", "delhi", "mumbai", "bengaluru", "bangalore",
-                     "chennai", "hyderabad", "kolkata", "pune", "ahmedabad", "jaipur",
-                     "lucknow", "chandigarh", "noida", "gurgaon", "gurugram", "iit",
-                     "iim", "nit", "iisc", "inflibnet", "ugc", "ila", "iaslic",
-                     "delnet", "lislinks", "naclin", "caliber", "biotecknika", "biotecnika",
-                 ]
-                 if not any(m in t_low or m in s_low for m in india_markers):
-                     continue
-             elif c_low not in t_low and c_low not in s_low:
-                 continue
+                # 3. Strict Country Match: require country name (or known Indian portals) in title/source
+                s_low = source.lower()
+                c_low = country_name.lower()
+                if c_low == "india":
+                    india_markers = [
+                        "india", "indian", "delhi", "mumbai", "bengaluru", "bangalore",
+                        "chennai", "hyderabad", "kolkata", "pune", "ahmedabad", "jaipur",
+                        "lucknow", "chandigarh", "noida", "gurgaon", "gurugram", "iit",
+                        "iim", "nit", "iisc", "inflibnet", "ugc", "ila", "iaslic",
+                        "delnet", "lislinks", "naclin", "caliber", "biotecknika", "biotecnika",
+                    ]
+                    if not any(m in t_low or m in s_low for m in india_markers):
+                        continue
+                elif c_low not in t_low and c_low not in s_low:
+                    continue
 
-             score = _score_event_relevance(title, source, active_kws)
+                score = _score_event_relevance(title, source, active_kws)
                 seen_links.add(link)
                 items.append({
                     "title": title,
