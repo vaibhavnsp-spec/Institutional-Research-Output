@@ -1584,8 +1584,21 @@ with st.sidebar:
             if c in df_category_filtered.columns
         ]
         _exp_df = df_category_filtered[_exp_cols].copy() if _exp_cols else df_category_filtered.copy()
+
+        # Expand subject_counts dict into separate subject-wise columns
+        if "subject_counts" in df_category_filtered.columns:
+            _subj_df = pd.json_normalize(
+                df_category_filtered["subject_counts"].apply(lambda d: d if isinstance(d, dict) else {})
+            ).fillna(0).astype(int)
+            _subj_df.index = _exp_df.index
+            # Order subject columns alphabetically (or keep only columns with >0 output)
+            _subj_cols = sorted(_subj_df.columns.tolist())
+            _subj_df = _subj_df[_subj_cols]
+            _exp_df = pd.concat([_exp_df, _subj_df], axis=1)
+
         if "sort_works" in _exp_df.columns:
             _exp_df = _exp_df.sort_values(by="sort_works", ascending=False).reset_index(drop=True)
+
         _exp_rename = {
             "display_name": "Institution Name",
             "name": "Institution Name",
@@ -1601,6 +1614,7 @@ with st.sidebar:
             "homepage_url": "Website",
         }
         _exp_df = _exp_df.rename(columns={k: v for k, v in _exp_rename.items() if k in _exp_df.columns})
+
         _buf = io.BytesIO()
         with pd.ExcelWriter(_buf, engine="openpyxl") as _writer:
             _sheet = f"{active_country_name[:20]}_Orgs"
@@ -1609,6 +1623,7 @@ with st.sidebar:
             for _ci, _cn in enumerate(_exp_df.columns, start=1):
                 _ml = max(len(str(_cn)), _exp_df[_cn].astype(str).str.len().max() if not _exp_df.empty else 0)
                 _ws.column_dimensions[_ws.cell(row=1, column=_ci).column_letter].width = min(_ml + 4, 55)
+
         _safe_country = active_country_name.replace(" ", "_")
         _safe_subj = str(selected_subject).replace(" ", "_").replace("/", "-")
         st.download_button(
