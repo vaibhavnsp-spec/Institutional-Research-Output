@@ -1368,7 +1368,7 @@ def fetch_upcoming_events_rss(
 
                 # 1. Drop stale articles older than 365 days (removes 2013 / old archives)
                 from email.utils import parsedate_to_datetime
-             if pub_date:
+                if pub_date:
                  try:
                      pub_dt = parsedate_to_datetime(pub_date).replace(tzinfo=None)
                      if (datetime.now() - pub_dt).days > 365:
