@@ -423,7 +423,69 @@ def render_journal_competitor_finder(default_country_code: str = "IN", api_key: 
         else:
             cdf = comp_frames[view_pick]
             st.dataframe(cdf[["Rank", "Institution", "Citing Papers", "Share (%)"]], use_container_width=True, hide_index=True)
+    # --- Section 4: Evidence — Citing Paper Links & Authors ---
+    st.markdown("### 4. Citing Paper Links & Author Names (Evidence for Outreach)")
+    st.caption(
+        "Pick an institution from the ranked tables above to pull exact citing paper links "
+        "and author names—for either your Target Journal or any Top 5 Competitor."
+    )
 
+    journal_options = {f"Target: {target['name']}": target["id"]}
+    for comp in competitors:
+        journal_options[f"Competitor: {comp['name']}"] = comp["id"]
+
+    inst_map = {}
+    if not target_df.empty:
+        for _, r in target_df.iterrows():
+            inst_map[r["Institution"]] = r["Institution ID"]
+    if not all_comp_df.empty:
+        for _, r in all_comp_df.iterrows():
+            inst_map[r["Institution"]] = r["Institution ID"]
+
+    if inst_map:
+        ev1, ev2 = st.columns([1.4, 1.4])
+        with ev1:
+            selected_journal_label = st.selectbox(
+                "1. Select Journal (Target or Competitor)",
+                list(journal_options.keys()),
+                key="jcf_ev_journal",
+            )
+        with ev2:
+            selected_inst_name = st.selectbox(
+                "2. Select Institution",
+                sorted(inst_map.keys()),
+                key="jcf_ev_inst",
+            )
+
+        selected_source_id = journal_options[selected_journal_label]
+        selected_inst_id = inst_map[selected_inst_name]
+
+        with st.spinner(f"Fetching citing papers & authors for {selected_inst_name}..."):
+            evidence_df = fetch_citing_papers_evidence(
+                source_id=selected_source_id,
+                start_year=start_year,
+                end_year=yr_now,
+                country_code=country_code,
+                institution_id=selected_inst_id,
+                sample_size=sample_size,
+                max_papers=50,
+                api_key=api_key,
+            )
+
+        if evidence_df.empty:
+            st.info(f"No citing papers found for **{selected_inst_name}** citing **{selected_journal_label}**.")
+        else:
+            st.dataframe(
+                evidence_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Paper Link": st.column_config.LinkColumn("Paper Link", display_text="Open Paper ↗")
+                },
+            )
+    else:
+        evidence_df = pd.DataFrame()
+        st.info("Run an analysis above to load institutions for paper-level evidence.")
     # --- Excel Export ---
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
