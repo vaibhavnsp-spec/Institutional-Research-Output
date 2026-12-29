@@ -1761,11 +1761,13 @@ with st.sidebar:
             st.rerun()
 
     st.divider()
+    from datetime import datetime
+    _current_year = datetime.now().year
     year_range = st.slider(
         "📅 Publication Window",
         min_value=1950,
-        max_value=2026,
-        value=(2015, 2026),
+        max_value=_current_year,
+        value=(2015, _current_year),
     )
 
     include_children = st.toggle(
