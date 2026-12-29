@@ -243,26 +243,33 @@ def fetch_citing_papers_evidence(
     if not work_ids:
         return pd.DataFrame()
 
-    batch = work_ids[:100]
-    flt = f"cites:{'|'.join(batch)},publication_year:{start_year}-{end_year}"
-    if country_code != "ALL":
-        flt += f",institutions.country_code:{country_code}"
-    if institution_id:
-        flt += f",authorships.institutions.id:{institution_id}"
-
-    pdata = _oa_get(
-        f"{OPENALEX_BASE}/works",
-        params={
-            "filter": flt,
-            "sort": "publication_year:desc",
-            "select": "id,title,publication_year,doi,authorships",
-            "per-page": min(max_papers, 100),
-        },
-        api_key=api_key,
-    )
-
     rows = []
-    for w in pdata.get("results", []):
+    seen_ids = set()
+
+    for i in range(0, len(work_ids), 100):
+        batch = work_ids[i : i + 100]
+        flt = f"cites:{'|'.join(batch)},publication_year:{start_year}-{end_year}"
+        if country_code != "ALL":
+            flt += f",institutions.country_code:{country_code}"
+        if institution_id:
+            flt += f",authorships.institutions.id:{institution_id}"
+
+        pdata = _oa_get(
+            f"{OPENALEX_BASE}/works",
+            params={
+                "filter": flt,
+                "sort": "publication_year:desc",
+                "select": "id,title,publication_year,doi,authorships",
+                "per-page": min(max_papers, 100),
+            },
+            api_key=api_key,
+        )
+
+        for w in pdata.get("results", []):
+            wid = _normalize_id(w.get("id", ""))
+            if wid in seen_ids:
+                continue
+            seen_ids.add(wid)
         title = (w.get("title") or "Untitled").strip()
         year = w.get("publication_year") or ""
         link = w.get("doi") or w.get("id") or ""
