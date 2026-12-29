@@ -1335,7 +1335,8 @@ def fetch_upcoming_events_rss(
     seen_links = set()
     items = []
     for raw_q in slices:
-        url = f"https://news.google.com/rss/search?q={quote_plus(raw_q)}&hl=en-IN&gl=IN&ceid=IN:en"
+    q_with_recency = f"{raw_q} when:1y"
+    url = f"https://news.google.com/rss/search?q={quote_plus(q_with_recency)}&hl=en-IN&gl=IN&ceid=IN:en"
         try:
             resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
             if resp.status_code != 200:
