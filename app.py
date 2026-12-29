@@ -1972,7 +1972,14 @@ if not checked_ids:
         label_visibility="collapsed",
     )
 
-    if home_mode == "📅 Webinars & Conferences":
+    if home_mode == "🎯 Journal & Competitor Leads":
+        from journal_competitor_finder import render_journal_competitor_finder
+        render_journal_competitor_finder(
+            default_country_code="IN",
+            api_key=st.secrets.get("OPENALEX_API_KEY", ""),
+        )
+
+    elif home_mode == "📅 Webinars & Conferences":
         from datetime import datetime
         st.subheader(f"📅 Upcoming Webinars & Conferences — {active_country_name}")
         curr_yr = datetime.now().year
