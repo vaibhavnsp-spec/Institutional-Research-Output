@@ -206,7 +206,90 @@ def fetch_citing_institutes_for_journal(
     df.insert(0, "Rank", range(1, len(df) + 1))
     return df
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_citing_papers_evidence(
+    source_id: str,
+    start_year: int,
+    end_year: int,
+    country_code: str = "IN",
+    institution_id: str = "",
+    sample_size: int = 300,
+    max_papers: int = 50,
+    api_key: str = "",
+) -> pd.DataFrame:
+    per_page = 100
+    pages = max(1, sample_size // per_page)
+    work_ids = []
 
+    for page in range(1, pages + 1):
+        data = _oa_get(
+            f"{OPENALEX_BASE}/works",
+            params={
+                "filter": f"primary_location.source.id:{source_id},publication_year:{start_year}-{end_year}",
+                "sort": "cited_by_count:desc",
+                "select": "id",
+                "per-page": per_page,
+                "page": page,
+            },
+            api_key=api_key,
+        )
+        results = data.get("results", [])
+        if not results:
+            break
+        work_ids.extend([_normalize_id(w.get("id", "")) for w in results if w.get("id")])
+        if len(results) < per_page:
+            break
+
+    if not work_ids:
+        return pd.DataFrame()
+
+    batch = work_ids[:100]
+    flt = f"cites:{'|'.join(batch)},publication_year:{start_year}-{end_year}"
+    if country_code != "ALL":
+        flt += f",institutions.country_code:{country_code}"
+    if institution_id:
+        flt += f",authorships.institutions.id:{institution_id}"
+
+    pdata = _oa_get(
+        f"{OPENALEX_BASE}/works",
+        params={
+            "filter": flt,
+            "sort": "publication_year:desc",
+            "select": "id,title,publication_year,doi,authorships",
+            "per-page": min(max_papers, 100),
+        },
+        api_key=api_key,
+    )
+
+    rows = []
+    for w in pdata.get("results", []):
+        title = (w.get("title") or "Untitled").strip()
+        year = w.get("publication_year") or ""
+        link = w.get("doi") or w.get("id") or ""
+
+        authors_list = []
+        target_inst_names = set()
+        for a in w.get("authorships", []):
+            name = (a.get("author") or {}).get("display_name")
+            if name:
+                authors_list.append(name)
+            for inst in a.get("institutions", []):
+                iid = _normalize_id(inst.get("id", ""))
+                if not institution_id or iid == institution_id:
+                    if inst.get("display_name"):
+                        target_inst_names.add(inst["display_name"])
+
+        rows.append(
+            {
+                "Paper Title": title,
+                "Year": year,
+                "Authors": ", ".join(authors_list[:10]) + (" et al." if len(authors_list) > 10 else ""),
+                "Citing Institution(s)": ", ".join(sorted(target_inst_names)[:3]) or "—",
+                "Paper Link": link,
+            }
+        )
+
+    return pd.DataFrame(rows)
 def render_journal_competitor_finder(default_country_code: str = "IN", api_key: str = ""):
     st.subheader("🎯 Journal & Competitor Reverse-Citation Lead Finder")
     st.caption(
