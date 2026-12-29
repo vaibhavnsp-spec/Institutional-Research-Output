@@ -372,7 +372,44 @@ def render_journal_competitor_finder(default_country_code: str = "IN", api_key: 
         except requests.RequestException as exc:
             st.error(f"Error fetching OpenAlex data: {exc}")
             return
+    run_key = f"{target['id']}|{start_year}|{yr_now}|{country_code}|{sample_size}"
+    if st.button("🚀 Analyze Target & Top 5 Competitors", type="primary", key="jcf_run"):
+        with st.spinner(f"Analyzing {target['name']} ({start_year}–{yr_now}) in {selected_country_label}..."):
+            try:
+                target_df = fetch_citing_institutes_for_journal(
+                    target["id"], start_year, yr_now, country_code, sample_size, api_key=api_key
+                )
+                competitors = fetch_top_competitor_journals(
+                    target["id"], start_year, yr_now, top_n=5, api_key=api_key
+                )
 
+                comp_frames = {}
+                for comp in competitors:
+                    cdf = fetch_citing_institutes_for_journal(
+                        comp["id"], start_year, yr_now, country_code, sample_size, api_key=api_key
+                    )
+                    if not cdf.empty:
+                        cdf = cdf.copy()
+                        cdf.insert(0, "Competitor Journal", comp["name"])
+                        comp_frames[comp["name"]] = cdf
+
+                st.session_state["jcf_results"] = {
+                    "run_key": run_key,
+                    "target_df": target_df,
+                    "competitors": competitors,
+                    "comp_frames": comp_frames,
+                }
+            except requests.RequestException as exc:
+                st.error(f"Error fetching OpenAlex data: {exc}")
+                return
+
+    saved = st.session_state.get("jcf_results")
+    if not saved or saved.get("run_key") != run_key:
+        return
+
+    target_df = saved["target_df"]
+    competitors = saved["competitors"]
+    comp_frames = saved["comp_frames"]
     # --- Section 1: Target Journal ---
     st.markdown(f"### 1. Target Journal: {target['name']} ({target['issn_l'] or 'No ISSN'})")
     st.caption(
