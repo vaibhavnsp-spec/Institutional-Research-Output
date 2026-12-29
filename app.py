@@ -1967,7 +1967,7 @@ if not checked_ids:
     )
     home_mode = st.radio(
         "Quick View",
-        [f"🏢 Top 50 {active_country_name} Corporates", "📅 Webinars & Conferences", "🤖 AI Sales Copilot"],
+        [f"🏢 Top 50 {active_country_name} Corporates", "📅 Webinars & Conferences", "🤖 AI Sales Copilot", "🎯 Journal & Competitor Leads"],
         horizontal=True,
         label_visibility="collapsed",
     )
