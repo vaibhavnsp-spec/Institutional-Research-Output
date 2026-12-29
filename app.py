@@ -2015,7 +2015,43 @@ if not checked_ids:
             with p5:
                 st.link_button("🌐 DELNET", "http://delnet.in/latest-programmes.html", use_container_width=True)
             with p6:
-                st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
+            st.link_button("🔗 LIS Links", "https://www.lislinks.com/events/event/listByType?type=conference", use_container_width=True)
+
+        st.divider()
+        with st.spinner("Fetching iGroup-relevant webinar & conference announcements..."):
+            rss_items = fetch_upcoming_events_rss(
+                active_country_name,
+                ev_type,
+                tuple(selected_keywords) if selected_keywords else ("ALL",),
+                custom_kw,
+                selected_year,
+                audience_segment,
+            )
+
+        if rss_items:
+            active_label = (
+                "ALL"
+                if (not selected_keywords or "ALL" in selected_keywords) and not custom_kw.strip()
+                else ", ".join([k for k in selected_keywords if k != "ALL"] + ([custom_kw.strip()] if custom_kw.strip() else []))
+            )
+            excel_bytes = build_events_excel_bytes(
+                rss_items,
+                active_country_name,
+                ev_type,
+                active_label,
+                selected_year,
+                audience_segment,
+            )
+            st.download_button(
+                label=f"📥 Download Excel ({len(rss_items)} Relevant Events with Links)",
+                data=excel_bytes,
+                file_name=f"webinars_conferences_{country_slug}_{selected_year.replace(' ', '_').lower()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="home_ev_download",
+            )
+        else:
+            st.info("No matching events found for the current filters.")
         st.stop()
     if home_mode == "🤖 AI Sales Copilot":
         st.subheader("🤖 AI Sales & Product Copilot")
