@@ -441,26 +441,31 @@ def render_journal_competitor_finder(default_country_code: str = "IN", api_key: 
     for comp in competitors:
         journal_options[f"Competitor: {comp['name']}"] = comp["id"]
 
+    ev1, ev2 = st.columns([1.4, 1.4])
+    with ev1:
+        selected_journal_label = st.selectbox(
+            "1. Select Journal (Target or Competitor)",
+            list(journal_options.keys()),
+            key="jcf_ev_journal",
+        )
+
+    # Filter institutions strictly to those that cited the selected journal
+    if selected_journal_label.startswith("Target:"):
+        active_df = target_df
+    else:
+        comp_name = selected_journal_label.replace("Competitor: ", "", 1)
+        active_df = comp_frames.get(comp_name, pd.DataFrame())
+
     inst_map = {}
-    if not target_df.empty:
-        for _, r in target_df.iterrows():
-            inst_map[r["Institution"]] = r["Institution ID"]
-    if not all_comp_df.empty:
-        for _, r in all_comp_df.iterrows():
+    if not active_df.empty:
+        for _, r in active_df.iterrows():
             inst_map[r["Institution"]] = r["Institution ID"]
 
     if inst_map:
-        ev1, ev2 = st.columns([1.4, 1.4])
-        with ev1:
-            selected_journal_label = st.selectbox(
-                "1. Select Journal (Target or Competitor)",
-                list(journal_options.keys()),
-                key="jcf_ev_journal",
-            )
         with ev2:
             selected_inst_name = st.selectbox(
-                "2. Select Institution",
-                sorted(inst_map.keys()),
+                "2. Select Institution (Top citing first)",
+                list(inst_map.keys()),
                 key="jcf_ev_inst",
             )
 
