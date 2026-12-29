@@ -1577,6 +1577,48 @@ with st.sidebar:
         else f"📋 Select {active_country_name} Orgs (Max 10)"
     )
 
+    if total_in_category > 0:
+        import io
+        _exp_cols = [
+            c for c in ["display_name", "name", "type_raw", "corp_sector", "city", "region", "sort_works", "works_count", "cited_by_count", "id", "ror", "homepage_url"]
+            if c in df_category_filtered.columns
+        ]
+        _exp_df = df_category_filtered[_exp_cols].copy() if _exp_cols else df_category_filtered.copy()
+        if "sort_works" in _exp_df.columns:
+            _exp_df = _exp_df.sort_values(by="sort_works", ascending=False).reset_index(drop=True)
+        _exp_rename = {
+            "display_name": "Institution Name",
+            "name": "Institution Name",
+            "type_raw": "Category / Type",
+            "corp_sector": "Corporate Sector",
+            "city": "City",
+            "region": "State / Region",
+            "sort_works": f"Works ({selected_subject})" if selected_subject != "All Subjects" else "Filtered Works",
+            "works_count": "Total Publications (Works)",
+            "cited_by_count": "Total Citations",
+            "id": "OpenAlex ID",
+            "ror": "ROR ID",
+            "homepage_url": "Website",
+        }
+        _exp_df = _exp_df.rename(columns={k: v for k, v in _exp_rename.items() if k in _exp_df.columns})
+        _buf = io.BytesIO()
+        with pd.ExcelWriter(_buf, engine="openpyxl") as _writer:
+            _sheet = f"{active_country_name[:20]}_Orgs"
+            _exp_df.to_excel(_writer, index=False, sheet_name=_sheet)
+            _ws = _writer.sheets[_sheet]
+            for _ci, _cn in enumerate(_exp_df.columns, start=1):
+                _ml = max(len(str(_cn)), _exp_df[_cn].astype(str).str.len().max() if not _exp_df.empty else 0)
+                _ws.column_dimensions[_ws.cell(row=1, column=_ci).column_letter].width = min(_ml + 4, 55)
+        _safe_country = active_country_name.replace(" ", "_")
+        _safe_subj = str(selected_subject).replace(" ", "_").replace("/", "-")
+        st.download_button(
+            label=f"📥 Download All ({total_in_category:,}) Orgs (.xlsx)",
+            data=_buf.getvalue(),
+            file_name=f"{_safe_country}_{_safe_subj}_Research_Output.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
     with st.popover(popover_title, use_container_width=True):
         st.caption(
             f"Showing **{total_in_category:,}** organizations in **{active_country_name}** (A → Z). Search and tick up to **{MAX_SELECTED_INSTITUTES}**."
