@@ -270,31 +270,31 @@ def fetch_citing_papers_evidence(
             if wid in seen_ids:
                 continue
             seen_ids.add(wid)
-        title = (w.get("title") or "Untitled").strip()
-        year = w.get("publication_year") or ""
-        link = w.get("doi") or w.get("id") or ""
+            title = (w.get("title") or "Untitled").strip()
+            year = w.get("publication_year") or ""
+            link = w.get("doi") or w.get("id") or ""
 
-        authors_list = []
-        target_inst_names = set()
-        for a in w.get("authorships", []):
-            name = (a.get("author") or {}).get("display_name")
-            if name:
-                authors_list.append(name)
-            for inst in a.get("institutions", []):
-                iid = _normalize_id(inst.get("id", ""))
-                if not institution_id or iid == institution_id:
-                    if inst.get("display_name"):
-                        target_inst_names.add(inst["display_name"])
+            authors_list = []
+            target_inst_names = set()
+            for a in w.get("authorships", []):
+                name = (a.get("author") or {}).get("display_name")
+                if name:
+                    authors_list.append(name)
+                for inst in a.get("institutions", []):
+                    iid = _normalize_id(inst.get("id", ""))
+                    if not institution_id or iid == institution_id:
+                        if inst.get("display_name"):
+                            target_inst_names.add(inst["display_name"])
 
-        rows.append(
-            {
-                "Paper Title": title,
-                "Year": year,
-                "Authors": ", ".join(authors_list[:10]) + (" et al." if len(authors_list) > 10 else ""),
-                "Citing Institution(s)": ", ".join(sorted(target_inst_names)[:3]) or "—",
-                "Paper Link": link,
-            }
-        )
+            rows.append(
+                {
+                    "Paper Title": title,
+                    "Year": year,
+                    "Authors": ", ".join(authors_list[:10]) + (" et al." if len(authors_list) > 10 else ""),
+                    "Citing Institution(s)": ", ".join(sorted(target_inst_names)[:3]) or "—",
+                    "Paper Link": link,
+                }
+            )
 
     return pd.DataFrame(rows)
 def render_journal_competitor_finder(default_country_code: str = "IN", api_key: str = ""):
